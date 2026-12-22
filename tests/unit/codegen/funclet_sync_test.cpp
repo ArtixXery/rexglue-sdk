@@ -32,6 +32,7 @@ constexpr u32 kVorV14 = 0x11CE7484;
 constexpr u32 kVorV31 = 0x13FFFC84;
 constexpr u32 kLwzR3FromR12Plus96 = 0x806C0060;
 constexpr u32 kAddiR12R31Plus112 = 0x399F0070;
+constexpr u32 kLiR11One = 0x39600001;
 constexpr u32 kOwnerWords = 9;
 constexpr u32 kFuncletIndex = kOwnerWords;
 
@@ -130,4 +131,10 @@ REX_TEST_CASE("An owner passes a localized r12 to a register-sharing funclet thr
     const auto funclet = Body(tree, std::format("sub_{:08X}", Address(kFuncletIndex)));
     CHECK(funclet.find("ctx.r12") != std::string::npos);
   }
+}
+
+REX_TEST_CASE("An owner takes back a localized r11 that a register-sharing funclet left",
+              "[codegen][funclet][registers]") {
+  const auto tree = Generate("non_argument_as_local = true\n", kLiR11One, kLiR11One);
+  CHECK(SyncedAround(Body(tree, "xstart"), "r11"));
 }

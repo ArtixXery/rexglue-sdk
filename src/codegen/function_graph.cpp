@@ -312,8 +312,9 @@ void ForEachLocalNonVolatile(const RecompilerLocalVariables& locals, Visit&& vis
 
 /**
  * Builds one assignment per localized nonvolatile, from the locals into ctx or back. The localized
- * r0, r11 and r12 go into ctx only, since a register-sharing callee reads them and they are
- * volatile.
+ * r0, r11 and r12 go both ways too, volatile as they are: a register-sharing callee reads them, and
+ * the code after the call may read what it left there (the end of a __finally funclet leaves the
+ * owner's registers for the code it goes on to, as the C runtime's _lock_fhandle has it).
  */
 std::string RegisterSyncLines(const RecompilerLocalVariables& locals, bool to_ctx) {
   std::string lines;
@@ -323,11 +324,9 @@ std::string RegisterSyncLines(const RecompilerLocalVariables& locals, bool to_ct
     else
       EmitPrintln(lines, "\t{0} = ctx.{0};", name);
   };
-  if (to_ctx) {
-    for (size_t i : {0, 11, 12}) {
-      if (locals.r[i])
-        copy(std::format("r{}", i));
-    }
+  for (size_t i : {0, 11, 12}) {
+    if (locals.r[i])
+      copy(std::format("r{}", i));
   }
   ForEachLocalNonVolatile(locals, copy);
   return lines;
