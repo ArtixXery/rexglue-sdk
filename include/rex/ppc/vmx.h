@@ -161,6 +161,9 @@ VectorOf<To> Convert(VectorOf<From> src);
 /** Converts unsigned 32 bit integers to floats. */
 template <>
 inline simde__m128 Convert<f32, u32>(simde__m128i src1) {
+#if defined(__aarch64__)
+  return simde__m128_from_neon_f32(vcvtq_f32_u32(simde__m128i_to_neon_u32(src1)));
+#else
   simde__m128i xmm1 = simde_mm_add_epi32(src1, simde_mm_set1_epi32(127));
   simde__m128i xmm0 = simde_mm_slli_epi32(src1, 31 - 8);
   xmm0 = simde_mm_srli_epi32(xmm0, 31);
@@ -169,13 +172,22 @@ inline simde__m128 Convert<f32, u32>(simde__m128i src1) {
   xmm0 = simde_mm_add_epi32(xmm0, simde_mm_set1_epi32(0x4F800000));
   simde__m128 xmm2 = simde_mm_cvtepi32_ps(src1);
   return simde_mm_blendv_ps(xmm2, simde_mm_castsi128_ps(xmm0), simde_mm_castsi128_ps(src1));
+#endif
 }
 
 inline simde__m128i PermuteBytes(simde__m128i a, simde__m128i b, simde__m128i c) {
+#if defined(__aarch64__)
+  // vD's byte 0 is the highest here, so index i of the 32 guest bytes is byte 15 - i of a or of b.
+  const uint8x16x2_t table = {simde__m128i_to_neon_u8(a), simde__m128i_to_neon_u8(b)};
+  const uint8x16_t index =
+      veorq_u8(vandq_u8(simde__m128i_to_neon_u8(c), vdupq_n_u8(0x1F)), vdupq_n_u8(0x0F));
+  return simde__m128i_from_neon_u8(vqtbl2q_u8(table, index));
+#else
   simde__m128i d = simde_mm_set1_epi8(0xF);
   simde__m128i e = simde_mm_sub_epi8(d, simde_mm_and_si128(c, d));
   return simde_mm_blendv_epi8(simde_mm_shuffle_epi8(a, e), simde_mm_shuffle_epi8(b, e),
                               simde_mm_slli_epi32(c, 3));
+#endif
 }
 
 /**
@@ -215,6 +227,10 @@ VectorOf<To> ConvertSaturate(VectorOf<From> src);
 /** Converts floats to signed fixed point words with saturation (vctsxs). */
 template <>
 inline simde__m128i ConvertSaturate<i32, f32>(simde__m128 src1) {
+#if defined(__aarch64__)
+  // fcvtzs saturates and gives 0 for a NaN, as vctsxs.
+  return simde__m128i_from_neon_i32(vcvtq_s32_f32(simde__m128_to_neon_f32(src1)));
+#else
   simde__m128 xmm2 = simde_mm_cmpunord_ps(src1, src1);
   simde__m128i xmm0 = simde_mm_cvttps_epi32(src1);
   simde__m128i xmm1 = simde_mm_cmpeq_epi32(xmm0, simde_mm_set1_epi32(INT_MIN));
@@ -223,6 +239,7 @@ inline simde__m128i ConvertSaturate<i32, f32>(simde__m128 src1) {
                                         simde_mm_castsi128_ps(simde_mm_set1_epi32(INT_MAX)),
                                         simde_mm_castsi128_ps(xmm1));
   return simde_mm_andnot_si128(simde_mm_castps_si128(xmm2), simde_mm_castps_si128(dest));
+#endif
 }
 
 /**
@@ -234,6 +251,10 @@ inline simde__m128i ConvertSaturate<i32, f32>(simde__m128 src1) {
  */
 template <>
 inline simde__m128i ConvertSaturate<u32, f32>(simde__m128 src1) {
+#if defined(__aarch64__)
+  // fcvtzu saturates and gives 0 for a NaN, as vctuxs.
+  return simde__m128i_from_neon_u32(vcvtq_u32_f32(simde__m128_to_neon_f32(src1)));
+#else
   simde__m128 nan_mask = simde_mm_cmpunord_ps(src1, src1);
   simde__m128 neg_mask = simde_mm_cmplt_ps(src1, simde_mm_setzero_ps());
   simde__m128 max_val = simde_mm_set1_ps(4294967295.0f);
@@ -258,6 +279,7 @@ inline simde__m128i ConvertSaturate<u32, f32>(simde__m128 src1) {
       simde_mm_and_si128(simde_mm_castps_si128(overflow_mask), simde_mm_set1_epi32(-1)));
 
   return result;
+#endif
 }
 
 /**
