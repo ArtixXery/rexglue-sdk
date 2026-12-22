@@ -1,6 +1,7 @@
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/title_paths.h>
 #include <rex/kernel/runtime_settings.h>
+#include <rex/platform/thread.h>
 #include <rex/kernel/kernel_settings.h>
 #include <rex/kernel/title_exit.h>
 
@@ -66,6 +67,7 @@ Result<void> TitleRuntime::SetVFSOverlays(std::vector<filesystem::MountSource> o
 }
 
 Result<void> TitleRuntime::Load() {
+  rex::platform::SetInteractiveThreadQos(GetRuntimeSettings().interactive_thread_qos.Get());
   return state_->Load();
 }
 

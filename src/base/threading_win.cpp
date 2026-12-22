@@ -98,6 +98,12 @@ void SetCurrentThreadPriority(i32 priority) {
   SetThreadPriority(GetCurrentThread(), priority);
 }
 
+void SetInteractiveThreadQos(bool) {}
+
+bool GetInteractiveThreadQos() {
+  return false;
+}
+
 bool SetCurrentThreadTimeConstraint(std::chrono::nanoseconds, std::chrono::nanoseconds,
                                     std::chrono::nanoseconds) {
   return false;

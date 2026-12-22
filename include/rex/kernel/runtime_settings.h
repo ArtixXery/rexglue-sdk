@@ -38,6 +38,12 @@ class REX_KERNEL_API RuntimeSettings final : public SettingOwner {
               "A guest thread asking for THREAD_PRIORITY_TIME_CRITICAL gets it on the host, also while "
               "ignore_thread_priorities is on (XAudio2's processing thread, which the sound device's "
               "worker waits for each frame)");
+  REX_SETTING(bool, interactive_thread_qos, false,
+              "macOS: the SDK's threads and those that name themselves through it (the renderer's) "
+              "run at the user-interactive quality of service, and guest priorities (the time "
+              "critical ones too) no longer use SCHED_FIFO, which takes a thread out of the classes "
+              "the system's performance controller schedules by. Elsewhere nothing changes",
+              kLockedInGame);
   REX_SETTING(bool, ffmpeg_verbose, false, "Log FFmpeg messages for XMA decoding");
   REX_SETTING(u32, terminate_timeout_ms, 2000, "Time Unload waits for guest threads to exit",
               Range{0, 60000});

@@ -75,6 +75,19 @@ REX_API void SetCurrentThreadName(const std::string_view name);
 REX_API void SetCurrentThreadPriority(i32 priority);
 
 /**
+ * macOS: every thread named through SetCurrentThreadName (each Thread at its start, and the
+ * host's threads that name themselves) gets the user-interactive quality of service, and guest
+ * thread priorities no longer use SCHED_FIFO, which takes a thread out of the quality of service
+ * classes. The system's performance controller then keeps the frame's threads on the performance
+ * cores at a clock that fits them. Process wide, set before the threads start. Elsewhere nothing
+ * changes.
+ */
+REX_API void SetInteractiveThreadQos(bool on);
+
+/** Whether SetInteractiveThreadQos is on (always false outside macOS). */
+REX_API bool GetInteractiveThreadQos();
+
+/**
  * macOS: puts the calling thread under Mach's time-constraint (real time) policy, so that its
  * sleeps end on time (no timer coalescing, which wakes an ordinary thread's short sleeps up to
  * milliseconds late) and it runs at once when they do. For a thread that wakes briefly at a fixed

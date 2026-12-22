@@ -50,6 +50,7 @@ static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only")
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <mach/thread_policy.h>
+#include <pthread/qos.h>
 #else
 #include <sys/eventfd.h>
 #endif
@@ -1107,7 +1108,21 @@ class PosixCondition<Timer> : public PosixConditionBase {
 
 namespace {
 
+#if REX_PLATFORM_MAC
+std::atomic<bool> g_interactive_qos{false};
+#endif
+
 void ApplyThreadPriority(pthread_t thread, int new_priority) {
+#if REX_PLATFORM_MAC
+  // SetInteractiveThreadQos: the thread keeps its user-interactive quality of service (SCHED_FIFO
+  // would take it out of the classes; a class can only be set by the thread itself).
+  if (g_interactive_qos.load(std::memory_order_relaxed)) {
+    if (pthread_equal(thread, pthread_self())) {
+      pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    }
+    return;
+  }
+#endif
   sched_param param{};
   param.sched_priority = new_priority;
   int result = pthread_setschedparam(thread, SCHED_FIFO, &param);
@@ -1168,7 +1183,15 @@ class PosixCondition<Thread> : public PosixConditionBase {
       pthread_attr_destroy(&attr);
       return false;
     }
-    if (params.initial_priority != 0) {
+#if REX_PLATFORM_MAC
+    const bool interactive_qos = g_interactive_qos.load(std::memory_order_relaxed);
+    if (interactive_qos) {
+      pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INTERACTIVE, 0);
+    }
+#else
+    constexpr bool interactive_qos = false;
+#endif
+    if (params.initial_priority != 0 && !interactive_qos) {
       sched_param sched{};
       sched.sched_priority = params.initial_priority + 1;
       if (pthread_attr_setschedpolicy(&attr, SCHED_FIFO) != 0) {
@@ -2296,9 +2319,30 @@ void Thread::Exit(int exit_code) {
   throw ThreadStop{exit_code};
 }
 
+void SetInteractiveThreadQos(bool on) {
+#if REX_PLATFORM_MAC
+  g_interactive_qos.store(on, std::memory_order_relaxed);
+#else
+  static_cast<void>(on);
+#endif
+}
+
+bool GetInteractiveThreadQos() {
+#if REX_PLATFORM_MAC
+  return g_interactive_qos.load(std::memory_order_relaxed);
+#else
+  return false;
+#endif
+}
+
 void SetCurrentThreadName(const std::string_view name) {
 #if defined(__APPLE__)
   pthread_setname_np(std::string(name).c_str());
+#if REX_PLATFORM_MAC
+  if (g_interactive_qos.load(std::memory_order_relaxed)) {
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+  }
+#endif
 #else
   pthread_setname_np(pthread_self(), std::string(name).c_str());
 #endif
