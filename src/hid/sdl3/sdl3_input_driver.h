@@ -103,6 +103,27 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
       "guitar's tilt, its GameInput report's byte, 0-255), rest and full its values at rest "
       "and tilted. The right stick's Y, a guitar's tilt, is then that "
       "source, from 0 at rest to 32767 a fifth short of full");
+  REX_SETTING(u32, poll_rate_hz, 0,
+              "Controllers read this many times a second on a thread of their own, apart from the "
+              "title's reads, each change stamped with the time it was read (0: only when the title "
+              "reads them, as SDL's events are pumped then). For now it only measures what reading "
+              "once a frame loses: every 30 s of use the log says, for each controller, how often it "
+              "reports, how long a press waited for the title's next read, the presses and releases "
+              "the title never saw and the switches' bounces, and the thread's own cost. The title's "
+              "input is the same. 1000 at most",
+              Range{0, 1000}, kInitOnly);
+  REX_SETTING(u32, debounce_ms, 0,
+              "A button's change that comes this soon after its last one waits until this time has "
+              "passed, and the button then takes the controller's state: a switch's bounce (a change "
+              "undone in the next report) never reaches the title, and the first change of each "
+              "press and release is not delayed. 0: every change as it comes. Read once a frame a "
+              "bounce is seen only when a read falls inside it; with hid.sdl.poll_rate_hz each one is",
+              Range{0, 30}, kInitOnly);
+  REX_SETTING(u32, min_press_ms, 0,
+              "A press shorter than this is held until this time from its start, so that a title "
+              "reading once a frame sees it (a quick strum pressed and let go between two reads "
+              "was never seen). 0: a press as long as the controller reports it",
+              Range{0, 50}, kInitOnly);
   REX_SETTING(
       bool, guitar_whammy_rest, false,
       "A guitar's whammy bar (the right stick's X axis) is at rest, -32768, until the "

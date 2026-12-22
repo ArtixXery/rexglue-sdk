@@ -25,6 +25,7 @@
 #include <mutex>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -44,6 +45,7 @@
 
 #include "hid/input_internal.h"
 #include "hid/sdl3/gameinput_instruments.h"
+#include "hid/sdl3/input_timing.h"
 
 namespace rex::hid::sdl3 {
 
@@ -802,11 +804,22 @@ struct SDL3InputDriver::State {
     PadState state;
     u16 presses = 0;
     i32 xinput_slot = -1;
+    /** Its timing while the poll thread reads it (hid.sdl.poll_rate_hz): logging only. */
+    InputTiming timing;
     /**
      * What the controller itself reports: the SDL_GamepadButton bits held and the two triggers.
      * The guest's buttons and triggers follow from them through sources (ApplyRemap).
      */
     u64 physical_buttons = 0;
+    /**
+     * hid.sdl.debounce_ms and min_press_ms: the buttons as the controller reports them
+     * (physical_buttons holds the changes applied), when each button's last change and last press
+     * were applied, and the buttons whose reported change waits (ApplyButtonLocked, SettleLocked).
+     */
+    u64 raw_buttons = 0;
+    std::array<u64, SDL_GAMEPAD_BUTTON_COUNT> changed_at{};
+    std::array<u64, SDL_GAMEPAD_BUTTON_COUNT> pressed_at{};
+    u64 held_back = 0;
     std::array<u8, 2> physical_triggers{};
     RemapSources sources = kDefaultSources;
     /**
@@ -888,6 +901,22 @@ struct SDL3InputDriver::State {
   std::atomic<bool> events_up{false};
   std::atomic<bool> gamepad_up{false};
 
+  /**
+   * hid.sdl.poll_rate_hz: a thread that reads the controllers (SDL_UpdateJoysticks, which SDL
+   * allows from any thread) that many times a second, so that each change reaches EventWatch
+   * stamped with the time it was read instead of at the title's next read. timing_on: the
+   * controllers' InputTiming counts.
+   */
+  std::thread poll_thread;
+  std::atomic<bool> poll_running{false};
+  std::atomic<bool> timing_on{false};
+  static void PollLoop(std::shared_ptr<State> state, u32 rate);
+  /** hid.sdl.debounce_ms and min_press_ms in ns, set at Initialize (0: off). */
+  u64 debounce_ns = 0;
+  u64 min_press_ns = 0;
+  bool ApplyButtonLocked(Controller& controller, u32 button, bool down, u64 time_ns);
+  void SettleLocked(u64 now_ns);
+
   /** hid.sdl.gamepad_remap, set by its watch on the writing thread. */
   std::mutex remap_mutex;
   std::string remap_text;
@@ -966,7 +995,81 @@ std::unique_lock<std::mutex> SDL3InputDriver::State::DrainAndLock() {
   for (const SDL_Event& event : events) {
     ProcessEventLocked(event);
   }
+  if (debounce_ns != 0 || min_press_ns != 0) {
+    SettleLocked(SDL_GetTicksNS());
+  }
   return guard;
+}
+
+bool SDL3InputDriver::State::ApplyButtonLocked(Controller& controller, u32 button, bool down,
+                                               u64 time_ns) {
+  const u64 bit = Bit(button);
+  if (((controller.physical_buttons & bit) != 0) == down) {
+    controller.held_back &= ~bit;  // back to the state applied: nothing waits
+    return false;
+  }
+  // A change this soon after the button's last one: a switch's bounce, which waits (SettleLocked
+  // applies the controller's state once the time has passed).
+  if (debounce_ns != 0 && controller.changed_at[button] != 0 &&
+      time_ns < controller.changed_at[button] + debounce_ns) {
+    if ((controller.held_back & bit) == 0 && timing_on.load(std::memory_order_relaxed)) {
+      controller.timing.OnHeldBack(button, true);
+    }
+    controller.held_back |= bit;
+    return false;
+  }
+  // A release before the shortest press: held until then, so that a read sees the press.
+  if (!down && min_press_ns != 0 && time_ns < controller.pressed_at[button] + min_press_ns) {
+    if ((controller.held_back & bit) == 0 && timing_on.load(std::memory_order_relaxed)) {
+      controller.timing.OnHeldBack(button, false);
+    }
+    controller.held_back |= bit;
+    return false;
+  }
+  controller.held_back &= ~bit;
+  controller.physical_buttons ^= bit;
+  controller.changed_at[button] = time_ns;
+  if (down) {
+    controller.pressed_at[button] = time_ns;
+  }
+  return true;
+}
+
+void SDL3InputDriver::State::SettleLocked(u64 now_ns) {
+  for (Controller& controller : controllers) {
+    if (controller.held_back == 0) {
+      continue;
+    }
+    bool changed = false;
+    for (u32 button = 0; button < SDL_GAMEPAD_BUTTON_COUNT; ++button) {
+      const u64 bit = Bit(button);
+      if ((controller.held_back & bit) == 0) {
+        continue;
+      }
+      const bool down = (controller.raw_buttons & bit) != 0;
+      if (((controller.physical_buttons & bit) != 0) == down) {
+        controller.held_back &= ~bit;  // the bounce undid itself
+        continue;
+      }
+      u64 ready = controller.changed_at[button] + debounce_ns;
+      if (!down && min_press_ns != 0) {
+        ready = std::max(ready, controller.pressed_at[button] + min_press_ns);
+      }
+      if (now_ns < ready) {
+        continue;
+      }
+      controller.held_back &= ~bit;
+      controller.physical_buttons ^= bit;
+      controller.changed_at[button] = ready;
+      if (down) {
+        controller.pressed_at[button] = ready;
+      }
+      changed = true;
+    }
+    if (changed) {
+      ApplyRemap(controller);
+    }
+  }
 }
 
 void SDL3InputDriver::State::ResolveRemapLocked(Controller& controller) {
@@ -1166,6 +1269,10 @@ void SDL3InputDriver::State::OnGamepadAddedLocked(const SDL_Event& event) {
   Controller controller;
   controller.sdl = gamepad;
   controller.id = PadDeviceID{next_id++};
+  {
+    const char* timing_name = SDL_GetGamepadName(gamepad);
+    controller.timing.SetName(timing_name ? timing_name : "?");
+  }
   controller.xinput_slot = GetXInputSlot(gamepad);
   // The names settings give a pad by (hid.gamepad_device_subtypes): its serial number, else its
   // GUID.
@@ -1273,6 +1380,9 @@ void SDL3InputDriver::State::OnAxisLocked(const SDL_Event& event) {
   if (!controller) {
     return;
   }
+  if (timing_on.load(std::memory_order_relaxed)) {
+    controller->timing.OnAxis(event.gaxis.timestamp);
+  }
   PadState& pad = controller->state;
   if (event.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTX) {
     controller->raw_rx = event.gaxis.value;
@@ -1378,11 +1488,17 @@ void SDL3InputDriver::State::OnButtonLocked(const SDL_Event& event) {
   // The controller's own button; the guest's follow from the remap (the standard layout by
   // default). Holding two inputs of one control and releasing one keeps it held.
   if (event.gbutton.down) {
-    controller->physical_buttons |= Bit(event.gbutton.button);
+    controller->raw_buttons |= Bit(event.gbutton.button);
   } else {
-    controller->physical_buttons &= ~Bit(event.gbutton.button);
+    controller->raw_buttons &= ~Bit(event.gbutton.button);
   }
-  ApplyRemap(*controller);
+  if (timing_on.load(std::memory_order_relaxed)) {
+    controller->timing.OnButton(event.gbutton.timestamp, event.gbutton.button, event.gbutton.down);
+  }
+  if (ApplyButtonLocked(*controller, event.gbutton.button, event.gbutton.down,
+                        event.gbutton.timestamp)) {
+    ApplyRemap(*controller);
+  }
 }
 
 void SDL3InputDriver::State::PollGipTilt(Controller& controller) {
@@ -1448,6 +1564,52 @@ void SDL3InputDriver::State::Pump() const {
     return;
   }
   std::ignore = context->RunOnUIThread([] { SDL_PumpEvents(); });
+}
+
+void SDL3InputDriver::State::PollLoop(std::shared_ptr<State> state, u32 rate) {
+  SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH);
+  constexpr u64 kWindowNs = 30'000'000'000ull;
+  const u64 period = 1'000'000'000ull / rate;
+  u64 next = SDL_GetTicksNS();
+  u64 window_start = next;
+  u64 polls = 0, busy = 0, late_sum = 0, late_max = 0;
+  while (state->poll_running.load(std::memory_order_relaxed)) {
+    const u64 start = SDL_GetTicksNS();
+    const u64 late = start > next ? start - next : 0;
+    late_sum += late;
+    late_max = std::max(late_max, late);
+    if (state->gamepad_up.load(std::memory_order_relaxed)) {
+      SDL_UpdateJoysticks();
+    }
+    const u64 end = SDL_GetTicksNS();
+    busy += end - start;
+    ++polls;
+    if (end - window_start >= kWindowNs) {
+      bool any = false;
+      {
+        std::lock_guard<std::mutex> guard(state->mutex);
+        any = !state->controllers.empty();
+      }
+      if (any) {
+        const double seconds = double(end - window_start) / 1e9;
+        REXHID_INFO(
+            "[input timing] the poll thread over {:.0f} s: {} reads ({:.0f} a second of {} asked), woken {:.3f} "
+            "ms late on average (the longest {:.2f} ms), SDL_UpdateJoysticks {:.1f} us a read ({:.2f} % of a "
+            "core)",
+            seconds, polls, double(polls) / seconds, rate, double(late_sum) / double(polls) / 1e6,
+            double(late_max) / 1e6, double(busy) / double(polls) / 1e3,
+            100.0 * double(busy) / double(end - window_start));
+      }
+      window_start = end;
+      polls = busy = late_sum = late_max = 0;
+    }
+    next += period;
+    if (next <= end) {
+      next = end;  // behind (a stall): go on from now, without catching up
+    } else {
+      SDL_DelayNS(next - end);
+    }
+  }
 }
 
 SDL3InputDriver::SDL3InputDriver() : SettingOwner("hid.sdl") {}
@@ -1597,6 +1759,27 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
     context.GetSettingsRegistry().Unregister(*this);
     return ran;
   }
+  {
+    std::lock_guard<std::mutex> guard(state_->mutex);
+    state_->debounce_ns = u64{std::min<u32>(debounce_ms.Get(), 30)} * 1'000'000;
+    state_->min_press_ns = u64{std::min<u32>(min_press_ms.Get(), 50)} * 1'000'000;
+  }
+  if (state_->debounce_ns != 0 || state_->min_press_ns != 0) {
+    REXHID_INFO(
+        "SDL: a button's change within {} ms of its last waits (hid.sdl.debounce_ms), a press is held at "
+        "least {} ms (hid.sdl.min_press_ms)",
+        state_->debounce_ns / 1'000'000, state_->min_press_ns / 1'000'000);
+  }
+  const u32 rate = std::min<u32>(poll_rate_hz.Get(), 1000);
+  if (rate > 0 && state_->gamepad_up) {
+    state_->timing_on = true;
+    state_->poll_running = true;
+    state_->poll_thread = std::thread(&State::PollLoop, state_, rate);
+    REXHID_INFO(
+        "SDL: the controllers read {} times a second on a thread of their own (hid.sdl.poll_rate_hz), each "
+        "change timed as it is read; for now measuring only ([input timing] lines every 30 s of use)",
+        rate);
+  }
   return {};
 }
 
@@ -1617,6 +1800,12 @@ void SDL3InputDriver::Shutdown() {
   ignore_watch_.Reset();
   state_->context->GetSettingsRegistry().Unregister(*this);
   std::shared_ptr<State> state = std::move(state_);
+  // The poll thread reads through SDL: stopped before SDL's subsystems are.
+  state->poll_running = false;
+  if (state->poll_thread.joinable()) {
+    state->poll_thread.join();
+  }
+  state->timing_on = false;
   const Result<void> ran = state->context->RunOnUIThread([state]() {
     {
       std::lock_guard<std::mutex> guard(state->mutex);
@@ -1720,6 +1909,9 @@ Result<PadState> SDL3InputDriver::GetDeviceSongState(PadDeviceID id, SongMode mo
   if (!controller) {
     return std::unexpected(NotConnected());
   }
+  if (state_->timing_on.load(std::memory_order_relaxed)) {
+    controller->timing.OnRead(SDL_GetTicksNS(), controller->physical_buttons);
+  }
   if (controller->gip_device) {
     State::PollGipTilt(*controller);
   }
@@ -1815,6 +2007,9 @@ Result<PadState> SDL3InputDriver::GetDeviceState(PadDeviceID id) {
   State::Controller* controller = state_->FindByID(id);
   if (!controller) {
     return std::unexpected(NotConnected());
+  }
+  if (state_->timing_on.load(std::memory_order_relaxed)) {
+    controller->timing.OnRead(SDL_GetTicksNS(), controller->physical_buttons);
   }
   if (controller->gip_device) {
     State::PollGipTilt(*controller);
