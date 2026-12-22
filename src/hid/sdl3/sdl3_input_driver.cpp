@@ -1549,8 +1549,20 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
         ++state->revision;
 
         if (!mappings.empty()) {
-          const std::filesystem::path path =
+          std::filesystem::path path =
               mappings.is_relative() ? rex::platform::GetExecutableFolder() / mappings : mappings;
+#if defined(__APPLE__)
+          // An app bundle's root is the player's folder (GetAppRoot). Without a file there, the one
+          // the title ships is a resource: Contents/MacOS holds only code.
+          if (std::error_code ec;
+              rex::platform::IsPackagedApp() && !std::filesystem::exists(path, ec)) {
+            const std::filesystem::path shipped =
+                rex::platform::GetExecutableFolder().parent_path() / "Resources" / path.filename();
+            if (std::filesystem::exists(shipped, ec)) {
+              path = shipped;
+            }
+          }
+#endif
           // SDL reads file names as UTF-8.
           const std::string file_name = rex::string::PathToUTF8(path);
           std::error_code exists_ec;
