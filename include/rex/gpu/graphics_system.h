@@ -63,6 +63,12 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
               "ends up to half a millisecond late). 0: the SDK's sleep. A variable refresh rate "
               "display shows each frame when it comes, so the ticks' regularity is the frames'",
               Range{0, 2000});
+  REX_SETTING(bool, wait_reg_mem_on_vblank, false,
+              "A WAIT_REG_MEM on a memory word that the vertical blank's interrupt sets (found by "
+              "watching: its last 8 waits each ended within half a millisecond after a vertical "
+              "blank) sleeps until the next vertical blank instead of polling (about 100 sleeps a "
+              "frame), checking the word every 2 ms meanwhile and polling for 1 ms after each "
+              "vertical blank; a match at another time returns the word to polling");
   REX_SETTING(bool, vblank_realtime_thread, false,
               "macOS: the vertical blank's timer thread under Mach's time-constraint policy, so its "
               "sleeps end on time without a spin (an ordinary thread's sleeps are coalesced and "

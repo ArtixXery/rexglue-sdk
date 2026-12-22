@@ -395,12 +395,20 @@ void XenosGraphicsDriverBase::DispatchInterruptCallback(u32 source, u32 cpu) {
   }
 }
 
+bool XenosGraphicsDriverBase::WaitRegMemOnVblank() const {
+  return graphics_settings_ != nullptr && graphics_settings_->wait_reg_mem_on_vblank.Get();
+}
+
 void XenosGraphicsDriverBase::MarkVblank() {
   if (command_processor_) {
     command_processor_->IncrementCounter();
   }
 
   DispatchInterruptCallback(0, 2);
+  // The interrupt ran on this thread: what it wrote is in memory now.
+  if (command_processor_) {
+    command_processor_->NotifyVblankHandled();
+  }
 }
 
 void XenosGraphicsDriverBase::ClearCaches() {

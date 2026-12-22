@@ -13,6 +13,8 @@
 
 #include <atomic>
 #include <bit>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <memory>
 #include <deque>
@@ -95,6 +97,12 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   virtual ~CommandProcessor();
 
   u32 GetCounter() const { return counter_; }
+
+  /**
+   * Called on the vertical blank's thread after each vertical blank's interrupt has run
+   * (gpu.wait_reg_mem_on_vblank): wakes a WAIT_REG_MEM sleeping until the vertical blank.
+   */
+  void NotifyVblankHandled();
   void IncrementCounter() {
     CallInThread([this] { counter_++; });
   }
@@ -465,6 +473,15 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   std::vector<u32> me_bin_;
 
   u32 counter_ = 0;
+
+  // gpu.wait_reg_mem_on_vblank: the vertical blanks handled (under vblank_mutex_), when the last
+  // one was, and the memory word whose waits end after them (worker thread only).
+  std::mutex vblank_mutex_;
+  std::condition_variable vblank_cv_;
+  u64 vblank_handled_ = 0;
+  std::atomic<i64> vblank_handled_ns_{0};
+  u32 vblank_wait_address_ = 0;
+  u32 vblank_wait_streak_ = 0;
 
   u32 primary_buffer_ptr_ = 0;
   u32 primary_buffer_size_ = 0;

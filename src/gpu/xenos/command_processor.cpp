@@ -1077,6 +1077,16 @@ bool CommandProcessor::ExecutePacketType3_INDIRECT_BUFFER(memory::RingBuffer* re
   return true;
 }
 
+void CommandProcessor::NotifyVblankHandled() {
+  {
+    std::scoped_lock lock(vblank_mutex_);
+    ++vblank_handled_;
+  }
+  vblank_handled_ns_.store(std::chrono::steady_clock::now().time_since_epoch().count(),
+                           std::memory_order_release);
+  vblank_cv_.notify_all();
+}
+
 bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reader,
                                                        [[maybe_unused]] u32 packet,
                                                        [[maybe_unused]] u32 count) {
@@ -1109,6 +1119,26 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
     }
     ++attempts;
   };
+  // gpu.wait_reg_mem_on_vblank: a memory word the vertical blank's interrupt sets (its last
+  // kVblankStreak waits each ended within kAfterVblank of a vertical blank) is waited for on the
+  // vertical blank. The sleep is in kVblankSlice steps, the word checked after each: a match
+  // between vertical blanks returns the word to polling. After each vertical blank the polling
+  // above runs for kPollAfterVblank, as the word may be set by a thread the interrupt woke.
+  constexpr u32 kVblankStreak = 8;
+  constexpr auto kAfterVblank = std::chrono::microseconds(500);
+  constexpr auto kVblankSlice = std::chrono::milliseconds(2);
+  constexpr auto kPollAfterVblank = std::chrono::milliseconds(1);
+  const bool vblank_allowed = is_memory && graphics_system_ != nullptr &&
+                              graphics_system_->WaitRegMemOnVblank();
+  bool on_vblank = vblank_allowed && poll_reg_addr == vblank_wait_address_ &&
+                   vblank_wait_streak_ >= kVblankStreak;
+  u64 vblank_seen = 0;
+  if (on_vblank) {
+    std::scoped_lock lock(vblank_mutex_);
+    vblank_seen = vblank_handled_;
+  }
+  auto poll_until = std::chrono::steady_clock::time_point{};
+  bool woken_by_vblank = false;
   do {
     u32 value = 0;
     if (is_memory) {
@@ -1153,7 +1183,21 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
     }
     if (!matched) {
       PrepareForWait(is_memory, poll_reg_addr, attempts);
-      back_off();
+      if (on_vblank && std::chrono::steady_clock::now() >= poll_until) {
+        std::unique_lock lock(vblank_mutex_);
+        woken_by_vblank = vblank_cv_.wait_for(lock, kVblankSlice, [&] {
+          return vblank_handled_ != vblank_seen || !worker_running_;
+        });
+        vblank_seen = vblank_handled_;
+        lock.unlock();
+        if (woken_by_vblank) {
+          poll_until = std::chrono::steady_clock::now() + kPollAfterVblank;
+          attempts = 0;  // the polling's short steps first
+        }
+        ++attempts;
+      } else {
+        back_off();
+      }
       if (wait >= 0x100) {
         rex::platform::SyncMemory();
       }
@@ -1163,6 +1207,32 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
       }
     }
   } while (!matched);
+
+  if (vblank_allowed && attempts) {
+    // Did this wait end just after a vertical blank (and not at a slice's check while asleep)?
+    const i64 since_vblank =
+        std::chrono::steady_clock::now().time_since_epoch().count() -
+        vblank_handled_ns_.load(std::memory_order_acquire);
+    const bool after_vblank =
+        since_vblank >= 0 &&
+        since_vblank <= std::chrono::duration_cast<std::chrono::steady_clock::duration>(kAfterVblank)
+                            .count() &&
+        (!on_vblank || woken_by_vblank || std::chrono::steady_clock::now() < poll_until);
+    if (poll_reg_addr != vblank_wait_address_) {
+      vblank_wait_address_ = poll_reg_addr;
+      vblank_wait_streak_ = 0;
+    }
+    if (!after_vblank) {
+      if (vblank_wait_streak_ >= kVblankStreak) {
+        REXGPU_INFO("wait_reg_mem_on_vblank: {:08X} matched between vertical blanks, polled again",
+                    poll_reg_addr);
+      }
+      vblank_wait_streak_ = 0;
+    } else if (++vblank_wait_streak_ == kVblankStreak) {
+      REXGPU_INFO("wait_reg_mem_on_vblank: {:08X} is set at the vertical blank, waited for on it",
+                  poll_reg_addr);
+    }
+  }
 
   return true;
 }

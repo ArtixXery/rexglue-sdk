@@ -62,6 +62,9 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
    */
   static void SetGraphicsSettings(GraphicsSettings* settings);
 
+  /** gpu.wait_reg_mem_on_vblank. */
+  bool WaitRegMemOnVblank() const;
+
   [[nodiscard]] Result<void> Initialize(IDriverContext& context) override;
   void Shutdown() override;
   /**
