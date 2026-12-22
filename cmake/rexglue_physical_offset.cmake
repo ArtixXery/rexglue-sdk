@@ -5,8 +5,14 @@
 # Sets REX_PHYSICAL_OFFSET_IN_CODE_VALUE to 1 or 0 for the compile definition on rexbase.
 #
 # Windows maps the view through placeholders, which only need a page aligned offset. macOS on
-# arm64 has 16 KiB pages, so it always adds the offset in code. Linux on aarch64 depends on the
-# kernel page size, so it is the option REX_PHYSICAL_OFFSET_IN_CODE. Every other host maps.
+# arm64 has 16 KiB pages, so it adds the offset in code. Linux on aarch64 depends on the kernel
+# page size. Every other host maps.
+#
+# On both arm64 hosts it is the option REX_PHYSICAL_OFFSET_IN_CODE. Off on a host with larger
+# pages, there is no 0xE0000000 view: physical memory asked for in 4 KiB pages comes from the
+# 0xA0000000 view instead (64 KiB pages), and recompiled code adds nothing. That is less code at
+# every guest access, for a title that takes few such allocations and only uses the addresses it
+# is given.
 set(_rex_offset_arm64 FALSE)
 if (APPLE AND CMAKE_OSX_ARCHITECTURES)
   if ("arm64" IN_LIST CMAKE_OSX_ARCHITECTURES)
@@ -17,7 +23,9 @@ elseif (CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|ARM64|arm64)$")
 endif ()
 
 if (APPLE AND _rex_offset_arm64)
-  set(REX_PHYSICAL_OFFSET_IN_CODE ON)
+  option(REX_PHYSICAL_OFFSET_IN_CODE
+         "Add the 0x1000 offset of the 0xE0000000 view in code (off: no such view on this host)" ON
+  )
 elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND _rex_offset_arm64)
   set(_rex_offset_default OFF)
   if (NOT CMAKE_CROSSCOMPILING)

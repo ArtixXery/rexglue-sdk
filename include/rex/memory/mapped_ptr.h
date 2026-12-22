@@ -357,7 +357,9 @@ namespace rex::memory::detail {
  * offset 0x1000 of the 0xE0000000 range. The view then maps physical memory from 0 and code adds
  * the offset. This is macOS on arm64, which has 16 KiB pages, and Linux on aarch64 when the
  * CMake option REX_PHYSICAL_OFFSET_IN_CODE is on. Windows maps the offset through placeholders,
- * which only need a page aligned offset, and every other host maps it with a 4 KiB page.
+ * which only need a page aligned offset, and every other host maps it with a 4 KiB page. False
+ * with larger pages (the option off), the host has no 0xE0000000 view: GuestAddressSpace gives
+ * physical memory in 4 KiB pages from the 0xA0000000 view.
  */
 #ifndef REX_PHYSICAL_OFFSET_IN_CODE
 #error "REX_PHYSICAL_OFFSET_IN_CODE is set by the CMake option of the same name"

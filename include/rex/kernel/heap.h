@@ -862,6 +862,9 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
 
   std::filesystem::path file_name_;
   u32 system_page_size_ = 0;
+  // Whether the 0xE0000000 view (physical memory in 4 KiB pages) exists: not on a host with larger
+  // pages in a build without REX_PHYSICAL_OFFSET_IN_CODE.
+  bool has_4k_physical_view_ = true;
   u32 system_allocation_granularity_ = 0;
   u8* virtual_membase_ = nullptr;
   u8* physical_membase_ = nullptr;

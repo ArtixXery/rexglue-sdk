@@ -18,9 +18,11 @@ A guest address `A` maps to the host address `base + A`. `rex::memory::GuestPtr`
 
     A host can only map a view at a multiple of its MMU page size. Windows, Linux on x86_64 and macOS on x86_64 have 4 KiB pages, so the SDK maps the view at offset `0x1000` and recompiled code adds nothing. Windows can do this because the SDK maps its views through placeholders, which need a 4 KiB aligned offset instead of the 64 KiB allocation granularity.
 
-    A host with larger pages cannot start a view at offset `0x1000`. macOS on arm64 has 16 KiB pages. On those hosts the view starts at offset 0, and recompiled code adds `0x1000` to every address at or above `0xE0000000` through the `REX_PHYS_HOST_OFFSET` macro. Linux on aarch64 depends on the kernel page size, so the CMake option `REX_PHYSICAL_OFFSET_IN_CODE` selects it. The option defaults to `ON` when the page size of the build host is above 4 KiB, and to `OFF` when cross compiling.
+    A host with larger pages cannot start a view at offset `0x1000`. macOS on arm64 has 16 KiB pages. On those hosts the view starts at offset 0, and recompiled code adds `0x1000` to every address at or above `0xE0000000` through the `REX_PHYS_HOST_OFFSET` macro. The CMake option `REX_PHYSICAL_OFFSET_IN_CODE` selects it. The option defaults to `ON` on macOS on arm64. Linux on aarch64 depends on the kernel page size, so there it defaults to `ON` when the page size of the build host is above 4 KiB, and to `OFF` when cross compiling.
 
-    The choice is made when the SDK is built, and `rexbase` passes it to generated code as the compile definition `REX_PHYSICAL_OFFSET_IN_CODE`. When the page size of the host does not match the build, `TitleRuntime::Load` logs the page size and the option to change, and fails.
+    With the option `OFF` on a host with larger pages there is no `0xE0000000` view. Physical memory that a title asks for in 4 KiB pages comes from the view at `0xA0000000` instead, in 64 KiB pages, recompiled code adds nothing, and an access to the range faults. This makes every guest access smaller. It suits a title that takes few such allocations and only uses the addresses that it is given.
+
+    The choice is made when the SDK is built, and `rexbase` passes it to generated code as the compile definition `REX_PHYSICAL_OFFSET_IN_CODE`. When the option is `ON` and the host has 4 KiB pages, `TitleRuntime::Load` logs the page size and the option to change, and fails.
 
 ## Address Map
 

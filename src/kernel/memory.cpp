@@ -377,13 +377,15 @@ bool GuestAddressSpace::Initialize() {
     REXSYS_ERROR("Unable to allocate the kernel pool page table.");
     return false;
   }
-  if ((system_page_size_ > 0x1000) != rex::memory::detail::kPhysicalOffsetInCode) {
+  if (system_page_size_ <= 0x1000 && rex::memory::detail::kPhysicalOffsetInCode) {
     REXSYS_ERROR(
         "The host page size is 0x{:X}, which does not match how this build applies the 0xE0000000 "
-        "view offset. Rebuild with the CMake option REX_PHYSICAL_OFFSET_IN_CODE {}.",
-        system_page_size_, system_page_size_ > 0x1000 ? "ON" : "OFF");
+        "view offset. Rebuild with the CMake option REX_PHYSICAL_OFFSET_IN_CODE OFF.",
+        system_page_size_);
     return false;
   }
+  has_4k_physical_view_ =
+      system_page_size_ <= 0x1000 || rex::memory::detail::kPhysicalOffsetInCode;
   rex::memory::RemoveStaleFileMappings(kFileMappingPrefix);
   file_name_ = rex::memory::CreateFileMappingName(kFileMappingPrefix);
 
@@ -426,6 +428,12 @@ bool GuestAddressSpace::Initialize() {
   REXSYS_INFO("Guest memory mapped at virtual base 0x{:016X}, physical base 0x{:016X}",
               reinterpret_cast<uintptr_t>(virtual_membase_),
               reinterpret_cast<uintptr_t>(physical_membase_));
+  if (!has_4k_physical_view_) {
+    // An access there would be 4 KiB off: a fault instead.
+    rex::memory::Protect(virtual_membase_ + 0xE0000000ull, 0x20000000,
+                         rex::memory::PageAccess::kNoAccess);
+    REXSYS_INFO("No 0xE0000000 view: physical memory in 4 KiB pages comes from 0xA0000000");
+  }
 
   heaps_.v00000000.Initialize(this, virtual_membase_, kernel::HeapType::kGuestVirtual, 0x00000000,
                               0x40000000, kPageSize4KiB);
@@ -497,7 +505,8 @@ bool GuestAddressSpace::Initialize() {
  * - 0xE0000000..0xFFFFFFFF physical 4KB pages
  * - 0x100000000..0x11FFFFFFF physical raw
  *
- * The physical ranges map onto the lower 512MB, so 0xA0000000 is physical 0x00000000.
+ * The physical ranges map onto the lower 512MB, so 0xA0000000 is physical 0x00000000. Without
+ * has_4k_physical_view_ nothing may touch the 0xE0000000 range, which has no access then.
  */
 static const struct {
   u64 virtual_address_start;
@@ -645,7 +654,7 @@ const BaseHeap* GuestAddressSpace::LookupHeap(u32 address) const {
 
 BaseHeap* GuestAddressSpace::LookupHeapByType(bool physical, u32 page_size) {
   if (physical) {
-    if (page_size <= 4096) {
+    if (page_size <= 4096 && has_4k_physical_view_) {
       return &heaps_.ve0000000;
     } else if (page_size <= 64 * 1024) {
       return &heaps_.va0000000;
