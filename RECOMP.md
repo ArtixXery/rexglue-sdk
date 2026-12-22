@@ -224,6 +224,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | next-11 | new | new | build: macOS (clang) compiles the online transports: Winsock's wsa_started_ only on Windows (-Wunused-private-field) |
 | next-12 | new | new | ui: macOS: exclusive fullscreen in the panel's own pixel mode when no size is chosen (not the desktop's scaled mode); the window raised and made key at start |
 | next-13 | new | new | gpu: SPIRVShaderTranslator::SetNoContraction (on by default): off, no NoContraction decorations and the position member Invariant (for NativeXRenderer on Apple GPUs, its D202; from Battlefield 1943 Reborn) |
+| next-14 | new | new | gpu (macOS): gpu.vblank_realtime_thread (off): the vertical blank's timer thread under Mach's time-constraint policy (`rex::platform::SetCurrentThreadTimeConstraint`, nothing elsewhere), its sleeps on time without vblank_timer_spin_us's spin of `sched_yield`. Guitar Hero: Warriors of Rock on a MacBook Air M5, three songs each: no change in frames of two vertical blanks (they follow the GPU's clock state). Kept as the timer's way when the display gives no vertical blank. |
 
 ## Working on this branch
 

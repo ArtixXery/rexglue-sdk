@@ -190,6 +190,16 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
     bool display_drain = true;
     u64 display_blanks = 0;
     f64 display_timer_hz = 0.0;
+    // gpu.vblank_realtime_thread (macOS): a time-constraint thread's sleep ends on time, so the
+    // tick needs no spin. A tick's work is the vertical blank's interrupt, a few microseconds.
+    const bool realtime =
+        graphics_settings_ != nullptr && graphics_settings_->vblank_realtime_thread.Get() &&
+        rex::platform::SetCurrentThreadTimeConstraint(
+            std::chrono::nanoseconds(static_cast<i64>(1e9 / refresh_rate_hz)),
+            std::chrono::microseconds(200), std::chrono::milliseconds(1));
+    if (realtime) {
+      REXGPU_INFO("vblank_realtime_thread: the vertical blank's thread on the time-constraint policy");
+    }
     while (vsync_worker_running_) {
       const bool vsync = IsVSyncEnabled();
       const f64 vblank_rate =
@@ -250,7 +260,7 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
       // gpu.vblank_timer_spin_us: the high resolution timer's sleep until that long before the
       // tick, then a spin to it (700 us: ticks 8.30 to 8.36 ms apart at 120 Hz). At most a quarter
       // of a tick: at 1000 Hz 700 us would be most of each tick's thread time.
-      const i32 spin_setting = vsync && graphics_settings_ != nullptr
+      const i32 spin_setting = vsync && !realtime && graphics_settings_ != nullptr
                                    ? graphics_settings_->vblank_timer_spin_us.Get()
                                    : 0;
       const auto spin = std::min<std::chrono::nanoseconds>(

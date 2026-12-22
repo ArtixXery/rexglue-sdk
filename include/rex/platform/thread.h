@@ -74,6 +74,21 @@ REX_API void SetCurrentThreadName(const std::string_view name);
  */
 REX_API void SetCurrentThreadPriority(i32 priority);
 
+/**
+ * macOS: puts the calling thread under Mach's time-constraint (real time) policy, so that its
+ * sleeps end on time (no timer coalescing, which wakes an ordinary thread's short sleeps up to
+ * milliseconds late) and it runs at once when they do. For a thread that wakes briefly at a fixed
+ * rate, as the vertical blank's. Elsewhere it does nothing.
+ *
+ * @param period The thread's period (0: none).
+ * @param computation The CPU time it needs in each period.
+ * @param constraint The longest time from its wake-up to the end of that computation.
+ * @return Whether the policy was applied.
+ */
+REX_API bool SetCurrentThreadTimeConstraint(std::chrono::nanoseconds period,
+                                            std::chrono::nanoseconds computation,
+                                            std::chrono::nanoseconds constraint);
+
 /** What RaiseCurrentThreadForAudio got. */
 enum class AudioThreadPriority {
   kMultimediaClass, /**< Windows' multimedia class "Pro Audio" (MMCSS). */

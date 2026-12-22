@@ -48,6 +48,8 @@ static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only")
 #include <cstdio>
 
 #include <mach/mach.h>
+#include <mach/mach_time.h>
+#include <mach/thread_policy.h>
 #else
 #include <sys/eventfd.h>
 #endif
@@ -2309,6 +2311,41 @@ void SetCurrentThreadName(const std::string_view name) {
 
 void SetCurrentThreadPriority(i32 priority) {
   ApplyThreadPriority(pthread_self(), priority);
+}
+
+bool SetCurrentThreadTimeConstraint(std::chrono::nanoseconds period,
+                                    std::chrono::nanoseconds computation,
+                                    std::chrono::nanoseconds constraint) {
+#if REX_PLATFORM_MAC
+  mach_timebase_info_data_t timebase{};
+  if (mach_timebase_info(&timebase) != KERN_SUCCESS || timebase.numer == 0) {
+    return false;
+  }
+  const auto to_abs = [&timebase](std::chrono::nanoseconds duration) {
+    return static_cast<u32>(std::min<u64>(
+        static_cast<u64>(std::max<i64>(duration.count(), 0)) * timebase.denom / timebase.numer,
+        std::numeric_limits<u32>::max()));
+  };
+  thread_time_constraint_policy_data_t policy{};
+  policy.period = to_abs(period);
+  policy.computation = to_abs(computation);
+  policy.constraint = to_abs(std::max(constraint, computation));
+  policy.preemptible = TRUE;
+  const kern_return_t result =
+      thread_policy_set(pthread_mach_thread_np(pthread_self()), THREAD_TIME_CONSTRAINT_POLICY,
+                        reinterpret_cast<thread_policy_t>(&policy),
+                        THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+  if (result != KERN_SUCCESS) {
+    REXSYS_WARN("SetCurrentThreadTimeConstraint: thread_policy_set failed ({})", result);
+    return false;
+  }
+  return true;
+#else
+  static_cast<void>(period);
+  static_cast<void>(computation);
+  static_cast<void>(constraint);
+  return false;
+#endif
 }
 
 AudioThreadPriority RaiseCurrentThreadForAudio() {

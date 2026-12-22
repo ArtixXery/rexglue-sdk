@@ -63,6 +63,12 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
               "ends up to half a millisecond late). 0: the SDK's sleep. A variable refresh rate "
               "display shows each frame when it comes, so the ticks' regularity is the frames'",
               Range{0, 2000});
+  REX_SETTING(bool, vblank_realtime_thread, false,
+              "macOS: the vertical blank's timer thread under Mach's time-constraint policy, so its "
+              "sleeps end on time without a spin (an ordinary thread's sleeps are coalesced and "
+              "end up to milliseconds late); vblank_timer_spin_us is then ignored. Elsewhere "
+              "nothing changes",
+              kRequiresRestart);
   REX_SETTING(i32, resolution_scale_x, 1, "Draw resolution scale X", Range{1, 8}, kRequiresRestart);
   REX_SETTING(i32, resolution_scale_y, 1, "Draw resolution scale Y", Range{1, 8}, kRequiresRestart);
   REX_SETTING(i32, anisotropic_override, 3,

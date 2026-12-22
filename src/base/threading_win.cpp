@@ -98,6 +98,11 @@ void SetCurrentThreadPriority(i32 priority) {
   SetThreadPriority(GetCurrentThread(), priority);
 }
 
+bool SetCurrentThreadTimeConstraint(std::chrono::nanoseconds, std::chrono::nanoseconds,
+                                    std::chrono::nanoseconds) {
+  return false;
+}
+
 AudioThreadPriority RaiseCurrentThreadForAudio() {
   // avrt.dll is loaded at run time: the executable does not import it.
   using SetCharacteristics = HANDLE(WINAPI*)(LPCWSTR, LPDWORD);
