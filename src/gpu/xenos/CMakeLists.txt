@@ -169,6 +169,12 @@ target_link_libraries(rexgpu-xenos-base PUBLIC rexbase rexxenos rexgpu renderdoc
 if (WIN32)
   target_link_libraries(rexgpu-xenos-base PUBLIC dxgi)
 endif ()
+if (APPLE)
+  # display_vblank.cpp: the display's vertical blanks through CVDisplayLink.
+  target_link_libraries(
+    rexgpu-xenos-base PUBLIC "-framework CoreVideo" "-framework CoreGraphics"
+  )
+endif ()
 
 rexgpu_xenos_library(
   rexgpu-xenos-null gpu-xenos-null "ReXGlue null Xenos GPU" null/null_xenos_provider.cpp

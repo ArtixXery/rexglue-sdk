@@ -280,6 +280,151 @@ u64 DisplayVblank::Wait(std::chrono::nanoseconds timeout) {
 
 }  // namespace rex::gpu
 
+#elif REX_PLATFORM_MAC
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <condition_variable>
+#include <mutex>
+
+#include <rex/logging/log_category.h>
+
+#include <CoreGraphics/CoreGraphics.h>
+#include <CoreVideo/CoreVideo.h>
+
+// CVDisplayLink is deprecated since macOS 15 in favour of CADisplayLink and CAMetalDisplayLink,
+// which need a view or a layer of their own; it still works and needs neither.
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+
+namespace rex::gpu {
+
+namespace {
+
+/**
+ * The display to follow: the main display (the one with the menu bar; a Mac's own panel unless
+ * another is chosen as main). The window's own screen would need AppKit, which may only be called
+ * from the main thread (from this thread it raises an exception).
+ */
+CGDirectDisplayID DisplayOfWindow(void*) {
+  return CGMainDisplayID();
+}
+
+}  // namespace
+
+/**
+ * macOS: a CVDisplayLink on the main display counts its vertical blanks (its callback runs on
+ * CoreVideo's own high priority thread at each one). A display link follows the display it is set
+ * to; Update moves it when the window changes display.
+ */
+struct DisplayVblank::Impl {
+  std::mutex mutex;
+  std::condition_variable cv;
+  CVDisplayLinkRef link = nullptr;
+  CGDirectDisplayID display = 0;
+  f64 hz = 0.0;
+  std::atomic<u32> divisor{0};
+  std::atomic<i64> period_ns{0};
+  std::atomic<f64> timer_hz{0.0};
+  u64 count = 0;
+  u64 seen = 0;
+
+  static CVReturn Callback(CVDisplayLinkRef, const CVTimeStamp*, const CVTimeStamp*, CVOptionFlags,
+                           CVOptionFlags*, void* context) {
+    Impl& d = *static_cast<Impl*>(context);
+    {
+      std::scoped_lock lock(d.mutex);
+      ++d.count;
+    }
+    d.cv.notify_all();
+    return kCVReturnSuccess;
+  }
+
+  void Stop() {
+    if (link) {
+      CVDisplayLinkStop(link);
+      CVDisplayLinkRelease(link);
+      link = nullptr;
+    }
+  }
+};
+
+DisplayVblank::DisplayVblank() : impl_(std::make_unique<Impl>()) {}
+
+DisplayVblank::~DisplayVblank() {
+  impl_->Stop();
+}
+
+void DisplayVblank::Update(f64 guest_hz, void* window) {
+  Impl& d = *impl_;
+  const CGDirectDisplayID display = DisplayOfWindow(window);
+  if (display != d.display || !d.link) {
+    d.Stop();
+    if (CVDisplayLinkCreateWithCGDisplay(display, &d.link) != kCVReturnSuccess) {
+      d.link = nullptr;
+    } else {
+      CVDisplayLinkSetOutputCallback(d.link, &Impl::Callback, &d);
+      if (CVDisplayLinkStart(d.link) != kCVReturnSuccess) {
+        d.Stop();
+      }
+    }
+  }
+  f64 hz = 0.0;
+  if (d.link) {
+    const CVTime period = CVDisplayLinkGetNominalOutputVideoRefreshPeriod(d.link);
+    if (!(period.flags & kCVTimeIsIndefinite) && period.timeValue > 0) {
+      hz = static_cast<f64>(period.timeScale) / static_cast<f64>(period.timeValue);
+    }
+  }
+  u32 divisor = hz > 1.0 ? static_cast<u32>(std::lround(hz / guest_hz)) : 0;
+  if (divisor && std::abs(hz / divisor - guest_hz) > 0.02 * guest_hz) {
+    divisor = 0;
+  }
+  if (!d.link) {
+    divisor = 0;
+  }
+  if (display != d.display || std::abs(hz - d.hz) > 0.01 || divisor != d.divisor.load()) {
+    if (divisor) {
+      REXGPU_INFO(
+          "vblank_follows_display: following the display's vertical blank (CVDisplayLink), "
+          "display {} at {:.3f} Hz, one in {} for {:.0f} Hz",
+          display, hz, divisor, guest_hz);
+    } else {
+      REXGPU_INFO("vblank_follows_display: the timer at {:.0f} Hz, the display {} at {:.3f} Hz {}",
+                  guest_hz, display, hz,
+                  d.link ? "is not a whole multiple of it" : "gives no display link");
+    }
+  }
+  d.display = display;
+  d.hz = hz;
+  d.divisor = divisor;
+  d.period_ns = hz > 0.0 ? static_cast<i64>(1e9 / hz) : 0;
+  d.timer_hz.store(guest_hz, std::memory_order_relaxed);
+}
+
+u32 DisplayVblank::GetDivisor() const {
+  return impl_->divisor.load();
+}
+
+std::chrono::nanoseconds DisplayVblank::GetPeriod() const {
+  return std::chrono::nanoseconds(impl_->period_ns.load());
+}
+
+f64 DisplayVblank::GetTimerHz() const {
+  return impl_->timer_hz.load(std::memory_order_relaxed);
+}
+
+u64 DisplayVblank::Wait(std::chrono::nanoseconds timeout) {
+  Impl& d = *impl_;
+  std::unique_lock lock(d.mutex);
+  d.cv.wait_for(lock, timeout, [&d] { return d.count != d.seen; });
+  const u64 blanks = d.count - d.seen;
+  d.seen = d.count;
+  return blanks;
+}
+
+}  // namespace rex::gpu
+
 #else  // REX_PLATFORM_WIN32
 
 namespace rex::gpu {
