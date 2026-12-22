@@ -90,6 +90,9 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
   message(STATUS "C++ standard library: ${REXGLUE_STDLIB} ${REXGLUE_LIBSTDCXX_RELEASE}")
 endif ()
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/rexglue_physical_offset.cmake)
+option(REX_PPC_KEEP_DENORMALS
+       "ARM64: vector code keeps denormals, where the console flushes them to zero (no FPCR writes)" OFF
+)
 
 if (UNIX AND NOT APPLE)
   # Keep installed binaries self-contained by resolving shared libs relative

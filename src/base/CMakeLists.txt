@@ -70,6 +70,9 @@ target_compile_definitions(rexbase PRIVATE REX_BUILDING_BASE)
 target_compile_definitions(
   rexbase PUBLIC REX_PHYSICAL_OFFSET_IN_CODE=${REX_PHYSICAL_OFFSET_IN_CODE_VALUE}
 )
+if (REX_PPC_KEEP_DENORMALS)
+  target_compile_definitions(rexbase PUBLIC REX_PPC_KEEP_DENORMALS=1)
+endif ()
 rex_target_pch(rexbase)
 
 rexglue_add_version_resource(rexbase DESCRIPTION "ReXGlue base")

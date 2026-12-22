@@ -71,7 +71,12 @@ struct FPSCRPlatform {
 struct FPSCRPlatform {
   static constexpr size_t kRoundShift = 22;                 /**< FPCR RMode field shift. */
   static constexpr size_t kRoundMaskVal = 3 << kRoundShift; /**< FPCR RMode field mask. */
+#if REX_PPC_KEEP_DENORMALS
+  // The CMake option of that name: flush to zero is never on, so no code writes the FPCR to change it.
+  static constexpr size_t kFlushMask = 0;
+#else
   static constexpr size_t kFlushMask = 1 << 24;             /**< FPCR FZ bit. */
+#endif
   /** FPCR rounding bits indexed by the PowerPC FPSCR RN field. */
   static constexpr size_t kGuestToHost[] = {0 << kRoundShift, 3 << kRoundShift, 1 << kRoundShift,
                                             2 << kRoundShift};
@@ -316,12 +321,16 @@ struct FPSCRRegister {
 
   /** Turns on flush to zero mode and writes csr to the host without checking its current state. */
   void EnableFlushModeUnconditional() noexcept {
+    if constexpr (kFlushMask == 0)
+      return;
     csr |= kFlushMask;
     SetCSR(csr);
   }
 
   /** Turns off flush to zero mode and writes csr to the host without checking its current state. */
   void DisableFlushModeUnconditional() noexcept {
+    if constexpr (kFlushMask == 0)
+      return;
     csr &= ~kFlushMask;
     SetCSR(csr);
   }
