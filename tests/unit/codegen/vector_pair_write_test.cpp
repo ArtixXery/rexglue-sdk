@@ -26,6 +26,8 @@ constexpr u32 kStvlxV0 = 0x7C035D0E;
 constexpr u32 kStvrxV0 = 0x7C03654E;
 constexpr u32 kStvrxV1 = 0x7C23654E;
 constexpr u32 kBeqToThird = 0x41820008;
+constexpr u32 kVctsxsV0V1 = 0x10000BCA;
+constexpr u32 kMfvscrV2 = 0x10400604;
 
 constexpr u32 Address(u32 index) {
   return rex::test::kCodeImageBase + rex::test::kCodeImageCodeOffset + index * 4;
@@ -111,4 +113,15 @@ REX_TEST_CASE("a lone stvlx uses the left write and a lone stvrx the right write
   const auto right = Generate({kStvrxV0, kBlr});
   CHECK(Count(right, "StoreVectorRight(") == 1);
   CHECK_FALSE(Has(right, "StoreVectorPair("));
+}
+
+REX_TEST_CASE("The saturation bit is kept only in a title that reads the VSCR", "[codegen][vector]") {
+  const auto without = Generate({kVctsxsV0V1, kBlr});
+  CHECK(Has(without, "REX_VSCR_SAT(rex::ppc::simd::IsConvertSaturating<true>("));
+  CHECK(Has(without, "#define REX_VSCR_SAT(...) static_cast<void>(__VA_ARGS__)"));
+  CHECK_FALSE(Has(without, "ctx.vscr.sat |="));
+
+  const auto with = Generate({kVctsxsV0V1, kMfvscrV2, kBlr});
+  CHECK(Has(with, "ctx.vscr.Read()"));
+  CHECK(Has(with, "#define REX_VSCR_SAT(...) (ctx.vscr.sat |= static_cast<u8>(__VA_ARGS__))"));
 }

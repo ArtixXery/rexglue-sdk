@@ -31,13 +31,14 @@ namespace {
 
 /**
  * Emits the VSCR saturation bit update of a saturating add, subtract or pack. It runs before the
- * instruction so that vD may alias an operand.
+ * instruction so that vD may alias an operand. REX_VSCR_SAT (the precompiled header) stores the bit
+ * only in a title that reads it with mfvscr.
  *
  * @param function The rex::ppc::simd saturation function with its template arguments
  */
 void EmitSaturation(BuilderContext& ctx, std::string_view function) {
   ctx.Println(
-      "\tctx.vscr.sat |= u8(rex::ppc::simd::{}(simde_mm_load_si128((simde__m128i*){}.u8), "
+      "\tREX_VSCR_SAT(rex::ppc::simd::{}(simde_mm_load_si128((simde__m128i*){}.u8), "
       "simde_mm_load_si128((simde__m128i*){}.u8)));",
       function, ctx.V(ctx.insn.operands[1]), ctx.V(ctx.insn.operands[2]));
 }
@@ -814,7 +815,7 @@ bool Build<PPC_INST_VCTSXS>(BuilderContext& ctx) {
           ? std::format("simde_mm_mul_ps(simde_mm_load_ps({}.f32), simde_mm_set1_ps({}))",
                         ctx.V(ctx.insn.operands[1]), 1u << ctx.insn.operands[2])
           : std::format("simde_mm_load_ps({}.f32)", ctx.V(ctx.insn.operands[1]));
-  ctx.Println("\tctx.vscr.sat |= u8(rex::ppc::simd::IsConvertSaturating<true>({}));", scaled);
+  ctx.Println("\tREX_VSCR_SAT(rex::ppc::simd::IsConvertSaturating<true>({}));", scaled);
   ctx.Println(
       "\tsimde_mm_store_si128((simde__m128i*){}.s32, rex::ppc::simd::ConvertSaturate<i32, "
       "f32>({}));",
@@ -866,7 +867,7 @@ bool Build<PPC_INST_VCTUXS>(BuilderContext& ctx) {
           ? std::format("simde_mm_mul_ps(simde_mm_load_ps({}.f32), simde_mm_set1_ps({}))",
                         ctx.V(ctx.insn.operands[1]), 1u << ctx.insn.operands[2])
           : std::format("simde_mm_load_ps({}.f32)", ctx.V(ctx.insn.operands[1]));
-  ctx.Println("\tctx.vscr.sat |= u8(rex::ppc::simd::IsConvertSaturating<false>({}));", scaled);
+  ctx.Println("\tREX_VSCR_SAT(rex::ppc::simd::IsConvertSaturating<false>({}));", scaled);
   ctx.Println(
       "\tsimde_mm_store_si128((simde__m128i*){}.u32, rex::ppc::simd::ConvertSaturate<u32, "
       "f32>({}));",
@@ -1288,7 +1289,7 @@ bool Build<PPC_INST_VPKD3D128>(BuilderContext& ctx) {
     ctx.Println("	__builtin_debugtrap();");
     return true;
   }
-  ctx.Println("	ctx.vscr.sat |= rex::ppc::simd::PackD3D<{}, {}, {}>({}, {});", type,
+  ctx.Println("	REX_VSCR_SAT((rex::ppc::simd::PackD3D<{}, {}, {}>({}, {})));", type,
               ctx.insn.operands[3], ctx.insn.operands[4], ctx.V(ctx.insn.operands[0]),
               ctx.V(ctx.insn.operands[1]));
   return true;

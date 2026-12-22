@@ -18,6 +18,7 @@
 #include "call_usage.h"
 #include "function_graph.h"
 #include "output_partition.h"
+#include "ppc/instruction.h"
 #include "template_registry.h"
 #include <rex/logging/log_category.h>
 #include "codegen_categories.h"
@@ -99,6 +100,16 @@ nlohmann::json BuildTemplateData(const rex::codegen::CodegenContext& ctx,
     });
   }
 
+  // The saturating vector instructions leave the VSCR's bit alone when nothing reads it: a title of
+  // one module without mfvscr.
+  const bool reads_vscr =
+      ctx.HasDLLModules() || ctx.IsDLLModule() ||
+      std::ranges::any_of(functions, [](const rex::codegen::FunctionNode* fn) {
+        return std::ranges::any_of(fn->GetInstructions(), [](const auto* instruction) {
+          return (static_cast<u32>(instruction->code) & 0xFC1FFFFF) == 0x10000604;  // mfvscr
+        });
+      });
+
   nlohmann::json config_flags = {
       {"skip_lr", cfg.skip_lr},
       {"ctr_as_local", cfg.ctr_as_local_variable},
@@ -126,6 +137,7 @@ nlohmann::json BuildTemplateData(const rex::codegen::CodegenContext& ctx,
       {"has_dll_modules", ctx.HasDLLModules()},
       {"is_dll", ctx.IsDLLModule()},
       {"config_flags", config_flags},
+      {"reads_vscr", reads_vscr},
       {"functions", functions_json},
       {"call_usage", call_usage_json},
       {"recomp_files", nlohmann::json::array()},
