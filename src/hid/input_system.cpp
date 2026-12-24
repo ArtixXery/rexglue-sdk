@@ -272,6 +272,10 @@ struct InputSystem::State {
   u32 FreeOrdinalLocked() const;
   /** The user's controller, not the keyboard's pad. */
   detail::Device* ControllerOfLocked(u32 user);
+  /** User 0's instrument is played with the keyboard (PadDevice::with_keyboard), or null. */
+  const detail::Device* KitWithKeyboardLocked() const;
+  /** The device is the keyboard's pad beside such an instrument. */
+  bool BesideKit(const detail::Device& device) const;
   /** User 0 without a controller: a keyboard apart that has no place is its again. */
   void KeepKeyboardWithUserZeroLocked();
   void SetKeyboardApartLocked(bool apart);
@@ -411,8 +415,13 @@ void InputSystem::State::RefreshDevicesLocked(std::vector<ConnectionEvent>& even
       active.Forget(old.key);
     }
   }
+  const bool had_kit = KitWithKeyboardLocked() != nullptr;
   devices = std::move(seen);
   KeepKeyboardWithUserZeroLocked();
+  if (const detail::Device* kit = KitWithKeyboardLocked(); kit && !had_kit) {
+    REXHID_INFO("User 0 plays the drums on \"{}\", the menus with the keyboard{}.", kit->pad.name,
+                KeyboardLocked() ? "" : ", which is off (hid.mnk_mode)");
+  }
   users = detail::AssignUsers(devices, owner.GetSettings().shared_pads.Get());
   UpdateConnectionsLocked(events);
 }
@@ -566,6 +575,9 @@ bool InputSystem::State::Gh3LayoutDevice(const detail::Device& device) const {
 rex::hid::SongMode InputSystem::State::SongModeOf(const detail::Device& device) const {
   using rex::hid::SongMode;
   const InputSettings& settings = owner.GetSettings();
+  if (BesideKit(device)) {
+    return SongMode::kNone;  // the menus' keys in a song too (the pause): the kit plays it
+  }
   const bool every = settings.song_binds_every_instrument.Get();
   // A guitar's style: gh3 (Guitar Hero III's layout), strum (strummed on its buttons for songs,
   // with hid.song_binds_every_instrument), else none (an Xbox 360 guitar on the menus' buttons).
@@ -634,6 +646,9 @@ u8 InputSystem::State::ReportedSubtype(const detail::Device& device, u8 subtype,
   // named in hid.gamepad_device_subtypes plays its own (the singer stays a gamepad while the others
   // play guitars), with the capability flags it adds.
   const InputSettings& settings = owner.GetSettings();
+  if (BesideKit(device)) {
+    return detail::kSubtypeDrumKit;
+  }
   const DeviceKind kind = DeviceKindFor(settings.gamepad_device_subtypes.Get(), device.pad.identity,
                                         device.key.source == keyboard_mouse_source);
   if (flags) {
@@ -703,6 +718,18 @@ void InputSystem::State::CheckToldKindLocked(u32 user) {
   }
 }
 
+const detail::Device* InputSystem::State::KitWithKeyboardLocked() const {
+  const auto kit = std::ranges::find_if(devices, [](const detail::Device& device) {
+    return !device.synthetic && device.pad.with_keyboard && device.ordinal == 0;
+  });
+  return kit == devices.end() ? nullptr : &*kit;
+}
+
+bool InputSystem::State::BesideKit(const detail::Device& device) const {
+  return device.key.source == keyboard_mouse_source && device.synthetic &&
+         device.ordinal == detail::kSyntheticOrdinal && KitWithKeyboardLocked() != nullptr;
+}
+
 detail::Device* InputSystem::State::KeyboardLocked() {
   for (detail::Device& device : devices) {
     if (device.key.source == keyboard_mouse_source && device.counts) {
@@ -732,8 +759,19 @@ detail::Device* InputSystem::State::ControllerOfLocked(u32 user) {
 
 void InputSystem::State::KeepKeyboardWithUserZeroLocked() {
   detail::Device* keyboard = KeyboardLocked();
-  if (!keyboard || keyboard->ordinal == detail::kSyntheticOrdinal || keyboard->ordinal == 0 ||
-      ControllerOfLocked(0)) {
+  if (!keyboard || keyboard->ordinal == detail::kSyntheticOrdinal) {
+    return;
+  }
+  // An instrument that needs it takes it back from any place.
+  const bool kit = KitWithKeyboardLocked() != nullptr;
+  if (!kit && (keyboard->ordinal == 0 || ControllerOfLocked(0))) {
+    return;
+  }
+  if (kit) {
+    if (keyboard->ordinal < detail::kMaxUsers) {
+      joined &= ~(1u << keyboard->ordinal);
+    }
+    keyboard->ordinal = detail::kSyntheticOrdinal;
     return;
   }
   if (keyboard->ordinal < detail::kMaxUsers && (joined & (1u << keyboard->ordinal))) {
@@ -764,6 +802,10 @@ void InputSystem::State::ReassignLocked() {
 void InputSystem::State::SetKeyboardApartLocked(bool apart) {
   detail::Device* keyboard = KeyboardLocked();
   if (!keyboard || apart == (keyboard->ordinal != detail::kSyntheticOrdinal)) {
+    return;
+  }
+  if (apart && KitWithKeyboardLocked()) {
+    REXHID_INFO("The keyboard stays with user 0: its drum kit has no buttons for menus.");
     return;
   }
   detail::Device* controller = ControllerOfLocked(0);
@@ -820,7 +862,7 @@ void InputSystem::State::JoinLocked(const detail::DeviceKey& key) {
   if (device->ordinal == detail::kSyntheticOrdinal) {
     // The keyboard's pad, in the place that user 0's controller left: without that controller.
     detail::Device* controller = ControllerOfLocked(0);
-    if (left && controller && controller->key == first_left) {
+    if (left && controller && controller->key == first_left && !controller->pad.with_keyboard) {
       controller->ordinal = FreeOrdinalLocked();
       device->ordinal = 0;
     }
@@ -1069,8 +1111,8 @@ bool InputSystem::State::MakePrimaryLocked(u32 user) {
       primary = &device;
     }
   }
-  if (!moving) {
-    return false;
+  if (!moving || (primary && primary->pad.with_keyboard)) {
+    return false;  // an instrument played with the keyboard stays with it, on user 0
   }
   moving->ordinal = 0;
   if (primary) {
