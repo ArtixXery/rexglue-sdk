@@ -17,6 +17,8 @@ add_executable(
   hid/input_source_test.cpp
   hid/key_capture_test.cpp
   hid/key_chord_test.cpp
+  hid/midi_input_test.cpp
+  ${PROJECT_SOURCE_DIR}/src/hid/sdl3/midi_input.cpp
   hid/virtual_key_test.cpp
   kernel/heap_allocation_test.cpp
   kernel/access_violation_test.cpp
