@@ -108,7 +108,7 @@ Every program has these settings. Declared by [`AudioSettings`](../devices/audio
 | `apu.callback_min_interval_us` | `u32` | `0` |  | Least time in microseconds from the start of a title's render callback to the start of its next call. 0 calls it as soon as a frame is free. The console calls it every 5333 us, while a host device frees frames in bursts. 0 to 5000. |
 | `apu.keep_time` | `bool` | `false` |  | Keeps the sound in real time when a title's audio comes late: each frame of silence the device played for want of the title's is made up by dropping one of the title's next frames, a short skip instead of the sound staying behind. Off, the silence delays the rest of the sound. |
 | `apu.keep_time_device_gaps` | `bool` | `true` |  | With `apu.keep_time`: a gap in the device's own output is made up too. The frames given to the device are compared with the time that passed, and when they stay 4 ms or more behind from one 1.5 s window to the next, as many of the title's next frames are dropped. |
-| `apu.thread_priority` | `bool` | `false` | init only | Windows: the audio worker, which runs a title's sound callback, and the XMA decoder run in the multimedia class "Pro Audio", as the sound device's own thread, so a busy PC holds them up less. Off, normal priority. |
+| `apu.thread_priority` | `bool` | `false` | init only | Windows: the audio worker, which runs a title's sound callback, the XMA decoder and the USB microphones' thread run in the multimedia class "Pro Audio", as the sound device's own thread, so a busy PC holds them up less. Off, normal priority. |
 | `apu.usb_microphone_1` | `string` | `""` |  | Recording device that answers for the title's USB microphone 1: a device name as the system lists it, `default` for the system's default recording device, or empty for none. |
 | `apu.usb_microphone_2` | `string` | `""` |  | Recording device that answers for the title's USB microphone 2, as `apu.usb_microphone_1`. |
 | `apu.usb_microphone_1_channel` | `i32` | `0` |  | Channel of microphone 1's recording device that the title hears. 0 mixes all of them, 1 is the first (an interface's input 1), 2 the second. 0 to 8. |
@@ -116,6 +116,7 @@ Every program has these settings. Declared by [`AudioSettings`](../devices/audio
 | `apu.usb_microphone_1_gain` | `f64` | `0.0` |  | Gain of microphone 1's recording in dB. Negative is quieter. -40.0 to 20.0. |
 | `apu.usb_microphone_2_gain` | `f64` | `0.0` |  | Gain of microphone 2's recording in dB. Negative is quieter. -40.0 to 20.0. |
 | `apu.usb_microphone_raw` | `bool` | `true` |  | Records the microphones without the system's voice processing (automatic gain, noise suppression, echo cancellation) where the driver offers a raw stream, as a title's pitch detector expects. |
+| `apu.usb_microphone_in_turn` | `bool` | `false` |  | Ends a microphone's read only once the title has taken the one before it, for a title that looks at its reads in a fixed order (the Guitar Heroes). Two reads that end between two looks reach such a title the wrong way round, and the voice crackles. |
 
 ### hid
 
