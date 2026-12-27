@@ -1263,6 +1263,58 @@ REX_TEST_CASE("the keyboard plays apart from user 0's controller", "[hid]") {
   });
 }
 
+REX_TEST_CASE("a kit without navigation plays with the keyboard, on user 0", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    REQUIRE(input.GetSettings().mnk_mode.Set(true));
+    g_fake[0].devices = {MakePad(1, 0, "one")};
+    g_fake[0].states[1] = Buttons(0);
+    g_fake[0].states[2] = Buttons(0);
+    g_fake[0].subtypes[2] = 0x08;
+    ReadPlayers(input);
+    g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+    ReadPlayers(input);
+    g_fake[0].states[1] = Buttons(0);
+    // A keyboard with a place of its own comes back as the kit connects.
+    input.SetKeyboardApart(true);
+    ReadPlayers(input);
+    CHECK(input.GetPlayerPlaces().keyboard_apart);
+
+    PadDevice kit = MakePad(2, 1, "kit");
+    kit.with_keyboard = true;
+    g_fake[0].devices.push_back(kit);
+    ++g_fake[0].revision;
+    ReadPlayers(input);
+    auto places = input.GetPlayerPlaces();
+    CHECK_FALSE(places.keyboard_apart);
+    CHECK((places.users[0].device == "kit" && places.users[0].keyboard));
+    // The pad has the place the kit would have had: the keyboard still held the second one.
+    CHECK(places.users[2].device == "one");
+    CHECK(input.GetCapabilities(0)->subtype == 0x08);
+
+    // They are not told apart, nor does another pad's press take the kit's place.
+    input.SetKeyboardApart(true);
+    ReadPlayers(input);
+    CHECK_FALSE(input.GetPlayerPlaces().keyboard_apart);
+    input.SetPrimaryPressWindow(true);
+    ReadPlayers(input);
+    g_fake[0].states[1] = Buttons(rex::hid::kPadStart);
+    ReadPlayers(input);
+    input.SetPrimaryPressWindow(false);
+    CHECK(input.GetPlayerPlaces().users[0].device == "kit");
+    g_fake[0].states[1] = Buttons(0);
+
+    // Without it, all as before.
+    g_fake[0].devices.pop_back();
+    ++g_fake[0].revision;
+    ReadPlayers(input);
+    input.SetKeyboardApart(true);
+    ReadPlayers(input);
+    CHECK(input.GetPlayerPlaces().keyboard_apart);
+    g_fake[0].subtypes.clear();
+    REQUIRE(input.GetSettings().mnk_mode.Set(false));
+  });
+}
+
 REX_TEST_CASE("a button held when the primary press window opens is not a press", "[hid]") {
   Run("fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1)};
