@@ -665,6 +665,21 @@ u8 InputSystem::State::ReportedSubtype(const detail::Device& device, u8 subtype,
   // Rock Band's subtype; Guitar Hero's guitars are the alternate guitar (7) on the console, and
   // Guitar Hero III's engine takes only that one as a guitar.
   const i32 guitar = settings.guitar_subtype.Get();
+  if (guitar == detail::kGuitarSubtypeOwn) {
+    if (subtype != detail::kSubtypeGuitarAlternate &&
+        (subtype != detail::kSubtypeGuitar ||
+         detail::XInputSubtypeOf(device.pad.identity.guid) != detail::kSubtypeGuitarAlternate)) {
+      return subtype;
+    }
+    // On the console a guitar with a touch slider has this flag, and Guitar Hero World Tour's engine
+    // reads the slider (the left stick's X) only with it. Windows leaves it out (a World Tour guitar
+    // through the wireless receiver: 0x0006), so every Guitar Hero guitar has it here: one without a
+    // slider keeps that axis at 0, the slider not touched.
+    if (flags) {
+      *flags = static_cast<u16>(*flags | detail::kCapsForceFeedback);
+    }
+    return detail::kSubtypeGuitarAlternate;
+  }
   if (guitar != 0 && subtype == detail::kSubtypeGuitar) {
     return static_cast<u8>(guitar);
   }
