@@ -1348,6 +1348,35 @@ REX_TEST_CASE("hid.guitar_subtype changes a guitar's subtype and leaves a gamepa
   });
 }
 
+REX_TEST_CASE("hid.guitar_subtype -1 tells a Guitar Hero guitar from a Rock Band one", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1), MakePad(3, 2), MakePad(4, 3)};
+    // SDL's GUIDs of XInput pads end with 'x' and the subtype: a World Tour guitar, a Rock Band one.
+    g_fake[0].devices[0].identity.guid = "0300cd7e5e040000a102000000007807";
+    g_fake[0].devices[1].identity.guid = "0300cd7e5e040000a102000000007806";
+    g_fake[0].devices[2].identity.guid = "030000004c0500000002000000006801";
+    for (u64 id = 1; id <= 4; ++id) {
+      g_fake[0].states[id] = Buttons(0);
+      if (id < 4) g_fake[0].subtypes[id] = 0x06;
+    }
+    rex::hid::InputSettings& settings = input.GetSettings();
+    CHECK(input.GetCapabilities(0)->subtype == 0x06);
+    const u16 flags = input.GetCapabilities(0)->flags;
+    CHECK((flags & 0x0001) == 0);
+    REQUIRE(settings.guitar_subtype.Set(-1));
+    REQUIRE(settings.gamepad_subtype.Set(6));
+    CHECK(input.GetCapabilities(0)->subtype == 0x07);
+    CHECK(input.GetCapabilities(0)->flags == (flags | 0x0001));
+    for (u32 user = 1; user < 4; ++user) {
+      CHECK(input.GetCapabilities(user)->subtype == 0x06);
+      CHECK((input.GetCapabilities(user)->flags & 0x0001) == 0);
+    }
+    REQUIRE(settings.gamepad_subtype.Set(0));
+    REQUIRE(settings.guitar_subtype.Set(0));
+    g_fake[0].subtypes.clear();
+  });
+}
+
 REX_TEST_CASE("hid.gamepad_device_subtypes gives particular pads their own kind", "[hid]") {
   Run("fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1), MakePad(3, 2)};
