@@ -39,6 +39,12 @@ namespace {
 constexpr u64 kHoldNs = 20'000'000;
 constexpr u64 kGapNs = 17'000'000;
 /**
+ * How long a hit's strength stays, unless the lane is hit again first. The driver keeps a press for
+ * a title that reads late, but not an axis: below 50 FPS the strength of some hits was gone with
+ * the button's 20 ms before the title read the press.
+ */
+constexpr u64 kStrengthNs = 100'000'000;
+/**
  * Two hits of one lane closer than this are one: a pad's head and rim, two toms on one lane hit
  * together (a flam), a module's double trigger. Nobody plays a lane 33 times a second.
  */
@@ -85,8 +91,10 @@ struct PlayedKit {
   struct LaneState {
     bool down = false;
     bool waiting = false;
+    bool strong = false; /**< Its strength is on its axis. */
     u8 velocity = 0;
     u64 changed_at = 0;
+    u64 pressed_at = 0;
     u64 hit_at = 0;
   };
   std::array<LaneState, kLanes> lanes{};
@@ -102,6 +110,8 @@ struct PlayedKit {
 
   void Hear(u64 now);
   void Play(u64 now);
+  /** Puts a lane's strength on its axis, the other lane's of that axis left as it is. */
+  void SetStrength(const LanePlace& place, u8 strength);
   /** SDL's update of the virtual controller, with SDL's joysticks locked. */
   static void SDLCALL OnUpdate(void* userdata) {
     auto* kit = static_cast<PlayedKit*>(userdata);
@@ -144,9 +154,24 @@ void PlayedKit::Hear(u64 now) {
   }
 }
 
+void PlayedKit::SetStrength(const LanePlace& place, u8 strength) {
+  int& axis = axes[static_cast<size_t>(place.axis)];
+  axis = (axis & ~(0xFF << place.shift)) | (strength << place.shift);
+  // SDL's sticks point down where XInput's point up, and the driver turns them (~value).
+  const auto value = static_cast<Sint16>(axis);
+  const bool vertical =
+      place.axis == SDL_GAMEPAD_AXIS_LEFTY || place.axis == SDL_GAMEPAD_AXIS_RIGHTY;
+  SDL_SetJoystickVirtualAxis(joystick, place.axis, vertical ? static_cast<Sint16>(~value) : value);
+}
+
 void PlayedKit::Play(u64 now) {
   if (!sign_held) {
     sign_held = SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_LEFT_STICK, true);
+    // No strength yet on any lane: a vertical stick at SDL's 0 is turned into 0xFFFF, the red, green,
+    // orange and pedal lanes all at 255, until that stick's first hit.
+    for (const LanePlace& place : kPlaces) {
+      SetStrength(place, 0);
+    }
   }
   for (size_t lane = 0; lane < kLanes; ++lane) {
     LaneState& state = lanes[lane];
@@ -154,23 +179,21 @@ void PlayedKit::Play(u64 now) {
     const bool press =
         !state.down && state.waiting && (state.changed_at == 0 || now - state.changed_at >= kGapNs);
     const bool release = state.down && now - state.changed_at >= kHoldNs;
+    if (press) {
+      // SDL sends an update's axes before its buttons: the strength is there when the press comes.
+      SetStrength(place, state.velocity);
+      state.strong = true;
+      state.waiting = false;
+      state.pressed_at = now;
+    } else if (state.strong && now - state.pressed_at >= kStrengthNs) {
+      SetStrength(place, 0);
+      state.strong = false;
+    }
     if (!press && !release) {
       continue;
     }
     state.down = press;
     state.changed_at = now;
-    if (press) {
-      state.waiting = false;
-    }
-    int& axis = axes[static_cast<size_t>(place.axis)];
-    axis = (axis & ~(0xFF << place.shift)) | (press ? state.velocity << place.shift : 0);
-    // SDL's sticks point down where XInput's point up, and the driver turns them (~value).
-    const auto value = static_cast<Sint16>(axis);
-    const bool vertical =
-        place.axis == SDL_GAMEPAD_AXIS_LEFTY || place.axis == SDL_GAMEPAD_AXIS_RIGHTY;
-    // SDL sends an update's axes before its buttons: the strength is there when the press comes.
-    SDL_SetJoystickVirtualAxis(joystick, place.axis,
-                               vertical ? static_cast<Sint16>(~value) : value);
     SDL_SetJoystickVirtualButton(joystick, place.button, press);
   }
 }

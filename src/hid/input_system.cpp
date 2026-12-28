@@ -274,6 +274,8 @@ struct InputSystem::State {
   detail::Device* ControllerOfLocked(u32 user);
   /** User 0's instrument is played with the keyboard (PadDevice::with_keyboard), or null. */
   const detail::Device* KitWithKeyboardLocked() const;
+  /** The device in the player's hands is a drum kit, or told as one. */
+  bool PlaysDrumsLocked(u32 user) const;
   /** The device is the keyboard's pad beside such an instrument. */
   bool BesideKit(const detail::Device& device) const;
   /** User 0 without a controller: a keyboard apart that has no place is its again. */
@@ -475,8 +477,9 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user, bool* blo
   const bool releasing = !blocked && (release_pending.load() & user_bit) != 0;
   rex::hid::PadState merged;
   bool any = false;
-  // The user's whammy bars (PlayAsGuitarLocked): the one pressed furthest. The merge takes the
-  // right stick's larger magnitude, which for a bar at rest at -32768 is the bar at rest.
+  // The user's whammy bars (PlayAsGuitarLocked): the one pressed furthest, apart from the merge. The
+  // merge takes the right stick's larger magnitude, which for a bar at rest at -32768 is the bar at
+  // rest.
   bool whammy = false;
   i32 whammy_rx = INT16_MIN;
   // A song played on Guitar Hero III's layout (the title's gate, as the taps', and the device in
@@ -528,6 +531,7 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user, bool* blo
     if (device && !gh3 && PlayAsGuitarLocked(*device, *state)) {
       whammy = true;
       whammy_rx = std::max<i32>(whammy_rx, state->thumb_rx);
+      state->thumb_rx = 0;
     }
     u16 pressed = sources[key.source]->TakeDevicePresses(key.id);
     if (device) {
@@ -547,7 +551,10 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user, bool* blo
   if (!any) {
     return std::unexpected(NotFound("no device answers for the user"));
   }
-  if (whammy) {
+  // A drum kit has the strength of two of its pads (yellow and blue) on the axis a guitar has its
+  // bar on: the bar at rest of the keyboard's pad or of the pad nobody plays, which share user 0 and
+  // are told as guitars, made every blue hit a hard one and every yellow hit a soft one.
+  if (whammy && !PlaysDrumsLocked(user)) {
     merged.thumb_rx = static_cast<i16>(whammy_rx);
   }
   if (!owner.GetSettings().guide_button.Get()) {
@@ -738,6 +745,12 @@ const detail::Device* InputSystem::State::KitWithKeyboardLocked() const {
     return !device.synthetic && device.pad.with_keyboard && device.ordinal == 0;
   });
   return kit == devices.end() ? nullptr : &*kit;
+}
+
+bool InputSystem::State::PlaysDrumsLocked(u32 user) const {
+  detail::DeviceKey key;
+  const detail::Device* device = ChooseDeviceLocked(user, key) ? FindDeviceLocked(key) : nullptr;
+  return device && ReportedSubtype(*device, device->subtype) == detail::kSubtypeDrumKit;
 }
 
 bool InputSystem::State::BesideKit(const detail::Device& device) const {
