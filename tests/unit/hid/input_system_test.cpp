@@ -1435,6 +1435,77 @@ REX_TEST_CASE("a gamepad played as a guitar rests its whammy bar and strums with
   });
 }
 
+REX_TEST_CASE("a guitar's bar at rest leaves a drum kit's strengths on that axis", "[hid]") {
+  // As a title sets them that tells every gamepad as a guitar: the keyboard's pad (and the pad
+  // nobody plays) shares user 0 with the kit, its bar at rest at -32768.
+  const auto play = [](rex::hid::IInputSystem& input, bool with_keyboard) {
+    rex::hid::InputSettings& settings = input.GetSettings();
+    REQUIRE(settings.gamepad_whammy_rest.Set(true));
+    REQUIRE(settings.gamepad_subtype.Set(6));
+    g_fake[0].devices = {MakePad(1, 0, "kit")};
+    g_fake[0].devices[0].with_keyboard = with_keyboard;
+    g_fake[0].subtypes[1] = 0x08;
+    g_fake[0].states[1] = Buttons(0);
+    ++g_fake[0].revision;
+    REQUIRE(input.GetState(0).has_value());
+    // Soft and hard, yellow the axis' low byte and blue its high one.
+    for (const i32 strength : {0x0014, 0x0078, 0x1400, 0x7800, 0x7814}) {
+      g_fake[0].states[1] = Buttons(rex::hid::kPadX | rex::hid::kPadY);
+      g_fake[0].states[1].thumb_rx = static_cast<i16>(strength);
+      CHECK(input.GetState(0)->state.thumb_rx == strength);
+      g_fake[0].states[1] = Buttons(0);
+      CHECK(input.GetState(0)->state.thumb_rx == 0);
+    }
+    // A guitar in its place has its bar at rest again.
+    g_fake[0].devices = {MakePad(2, 0, "guitar")};
+    g_fake[0].subtypes[2] = 0x06;
+    g_fake[0].states[2] = Buttons(rex::hid::kPadA);
+    g_fake[0].states[2].thumb_rx = INT16_MIN;
+    ++g_fake[0].revision;
+    REQUIRE(input.GetState(0).has_value());
+    CHECK(input.GetState(0)->state.thumb_rx == INT16_MIN);
+    g_fake[0].subtypes.clear();
+    REQUIRE(settings.gamepad_subtype.Set(0));
+    REQUIRE(settings.gamepad_whammy_rest.Set(false));
+  };
+  Run("fake_a", [&](rex::hid::IInputSystem& input) {
+    play(input, false);
+    REQUIRE(input.GetSettings().mnk_mode.Set(true));
+    play(input, false);
+    play(input, true);
+    REQUIRE(input.GetSettings().mnk_mode.Set(false));
+  });
+  // Another controller of the user's used in between: the kit's first hit has its strength, and the
+  // controller its bar at rest again once it is played.
+  Run(
+      "fake_a",
+      [](rex::hid::IInputSystem& input) {
+        rex::hid::InputSettings& settings = input.GetSettings();
+        REQUIRE(settings.gamepad_whammy_rest.Set(true));
+        REQUIRE(settings.gamepad_subtype.Set(6));
+        g_fake[0].devices = {MakePad(1, 0, "pad"), MakePad(2, 1, "kit")};
+        g_fake[0].subtypes[2] = 0x08;
+        g_fake[0].states[1] = Buttons(0);
+        g_fake[0].states[2] = Buttons(0);
+        REQUIRE(input.GetState(0).has_value());
+        g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+        CHECK(input.GetState(0)->state.thumb_rx == INT16_MIN);
+        g_fake[0].states[1] = Buttons(0);
+        REQUIRE(input.GetState(0).has_value());
+        g_fake[0].states[2] = Buttons(rex::hid::kPadY);
+        g_fake[0].states[2].thumb_rx = 0x0014;
+        CHECK(input.GetState(0)->state.thumb_rx == 0x0014);
+        g_fake[0].states[2] = Buttons(0);
+        REQUIRE(input.GetState(0).has_value());
+        g_fake[0].states[1] = Buttons(rex::hid::kPadB);
+        CHECK(input.GetState(0)->state.thumb_rx == INT16_MIN);
+        g_fake[0].subtypes.clear();
+        REQUIRE(settings.gamepad_subtype.Set(0));
+        REQUIRE(settings.gamepad_whammy_rest.Set(false));
+      },
+      true);
+}
+
 REX_TEST_CASE("a pad resting off centre does not take a shared user from the one in play",
               "[hid]") {
   Run(
