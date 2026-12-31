@@ -167,6 +167,7 @@ class DisplayVblank {
           CreateDXGIFactory1(IID_PPV_ARGS(&factory_));
         }
         output_ = factory_ ? OutputForMonitor(factory_.Get(), monitor) : nullptr;
+        last_ = std::chrono::steady_clock::now();
       }
     }
     if (!divisor) {
@@ -195,7 +196,8 @@ class DisplayVblank {
     monitor_ = monitor;
     hz_ = hz;
     divisor_ = following;
-    period_ = hz ? std::chrono::nanoseconds(int64_t(1e9 / hz)) : std::chrono::nanoseconds(0);
+    // The exact rate: the blanks missed are told by the time gone (59.94 rounded to 59 would drift).
+    period_ = hz ? std::chrono::nanoseconds(int64_t(1e9 / display_hz)) : std::chrono::nanoseconds(0);
     cv_.notify_all();
   }
 
@@ -208,13 +210,45 @@ class DisplayVblank {
   // time graph: a saw tooth for a few seconds, then even). Under it, the panel shows each frame when it comes.
   double timer_hz() const { return timer_hz_.load(std::memory_order_relaxed); }
 
-  // Waits up to `timeout` for the display's vertical blanks since the previous call: how many (0 on a timeout).
-  uint64_t Wait(std::chrono::nanoseconds timeout) {
+  // Waits for the guest's next vertical blank, `divisor` of the display's after the one before: how many are due (more
+  // than one after a stall), 0 when the display has given none for kLost. A blank reported late, or never (the waiting
+  // thread or the compositor held up for a few milliseconds, several times a minute on a busy desktop), is due at the
+  // time it was expected, reckoned from the last one reported: the game's frames stay in step with the display. Waiting
+  // for it, and then a second on the timer, showed as a stutter in what moves evenly.
+  uint64_t WaitForGuest(uint32_t divisor) {
+    constexpr auto kLate = std::chrono::milliseconds(1);
+    constexpr auto kLost = std::chrono::milliseconds(500);
     std::unique_lock lock(mutex_);
-    cv_.wait_for(lock, timeout, [this] { return count_ != seen_ || stop_; });
-    const uint64_t blanks = count_ - seen_;
+    const uint64_t target = seen_ + divisor;
+    while (!stop_) {
+      if (count_ >= target) {
+        const uint64_t ticks = (count_ - seen_) / divisor;
+        seen_ += ticks * divisor;
+        return ticks;
+      }
+      const auto now = std::chrono::steady_clock::now();
+      if (now - last_ > kLost) {
+        return 0;
+      }
+      const auto due = last_ + int64_t(target - count_) * period_ + kLate;
+      if (now >= due) {
+        seen_ = target;
+        ++reckoned_;
+        return 1;
+      }
+      cv_.wait_until(lock, due);
+    }
+    return 0;
+  }
+  // The blanks counted so far let go (while the timer ran).
+  void Drain() {
+    std::scoped_lock lock(mutex_);
     seen_ = count_;
-    return blanks;
+  }
+  // The guest's vertical blanks reckoned since the last call.
+  uint64_t TakeReckoned() {
+    std::scoped_lock lock(mutex_);
+    return std::exchange(reckoned_, 0);
   }
 
  private:
@@ -285,8 +319,11 @@ class DisplayVblank {
         intervals_[intervals_next_] = std::chrono::duration_cast<std::chrono::nanoseconds>(now - last_).count();
         intervals_next_ = (intervals_next_ + 1) % intervals_.size();
         intervals_filled_ = std::min(intervals_filled_ + 1, intervals_.size());
+        // The blanks gone unreported since the last one count too.
+        count_ += period_.count() > 0 && now - last_ < std::chrono::seconds(1)
+                      ? std::max<int64_t>(1, ((now - last_) + period_ / 2) / period_)
+                      : 1;
         last_ = now;
-        ++count_;
         cv_.notify_all();
       } else {
         cv_.wait_for(lock, std::chrono::milliseconds(1));
@@ -305,6 +342,7 @@ class DisplayVblank {
   std::chrono::nanoseconds period_{0};
   uint64_t count_ = 0;
   uint64_t seen_ = 0;
+  uint64_t reckoned_ = 0;
   std::chrono::steady_clock::time_point last_;
   // The intervals between the last vertical blanks counted (nanoseconds), and whether they showed a variable
   // refresh rate display.
@@ -422,12 +460,12 @@ X_STATUS GraphicsSystem::SetupGuestGpu(runtime::FunctionDispatcher* function_dis
         [[maybe_unused]] double timer_hz = refresh_rate_hz;
 #if REX_PLATFORM_WIN32
         // vblank_follows_display: the display's vertical blanks while they fit the guest's rate; the timer below
-        // otherwise, and for a second after the display gave none within three of its periods.
+        // otherwise, and for a second after the display gave none for half a second.
         std::optional<DisplayVblank> display;
         auto display_checked = std::chrono::steady_clock::time_point{};
         auto display_timer_until = std::chrono::steady_clock::time_point{};
         bool display_drain = true;
-        uint64_t display_blanks = 0;
+        auto display_reported = std::chrono::steady_clock::now();
 #endif
         while (vsync_worker_running_) {
 #if REX_PLATFORM_WIN32
@@ -448,19 +486,24 @@ X_STATUS GraphicsSystem::SetupGuestGpu(runtime::FunctionDispatcher* function_dis
             }
             if (display->divisor() && now >= display_timer_until) {
               if (display_drain) {
-                display->Wait(std::chrono::nanoseconds(0));  // the blanks counted while the timer ran
+                display->Drain();  // the blanks counted while the timer ran
                 display_drain = false;
               }
-              if (uint64_t blanks = display->Wait(3 * display->period())) {
-                for (display_blanks += blanks; display_blanks >= display->divisor();
-                     display_blanks -= display->divisor()) {
+              if (now - display_reported >= std::chrono::minutes(1)) {
+                display_reported = now;
+                if (const uint64_t reckoned = display->TakeReckoned()) {
+                  REXLOG_INFO("[vblank] {} of the display's vertical blanks came late in the last minute: reckoned",
+                              reckoned);
+                }
+              }
+              if (uint64_t blanks = display->WaitForGuest(display->divisor())) {
+                for (; blanks; --blanks) {
                   MarkVblank();
                 }
                 last_frame_time = chrono::Clock::QueryGuestTickCount();
                 continue;
               }
-              REXLOG_WARN("[vblank] no vertical blank from the display in {} ms: the timer for a second",
-                          3 * display->period().count() / 1000000);
+              REXLOG_WARN("[vblank] no vertical blank from the display in half a second: the timer for a second");
               display_timer_until = std::chrono::steady_clock::now() + std::chrono::seconds(1);
             }
             display_drain = true;
