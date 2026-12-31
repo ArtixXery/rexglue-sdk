@@ -58,6 +58,12 @@ REXCVAR_DEFINE_BOOL(vblank_follows_display, false, "GPU",
                     "drifts from them (a frame dropped or shown twice every few seconds). The timer otherwise, and "
                     "while the display gives no vertical blank");
 
+REXCVAR_DEFINE_BOOL(vblank_follows_fixed_display, false, "GPU",
+                    "Without vblank_follows_display (V-Sync off): the display is measured, and followed too while it "
+                    "keeps a refresh rate of its own that video_mode_refresh_rate fits. A timer beside it drifts across "
+                    "its refreshes, and frames are dropped or shown twice in runs. A display that follows the game's "
+                    "frames (G-Sync, FreeSync) keeps the timer. Not under Wine, whose vertical blank is an estimate");
+
 REXCVAR_DEFINE_INT32(vblank_timer_spin_us, 0, "GPU",
                      "With vsync and the vertical blank on its timer: how long before each tick the timer's thread "
                      "stops sleeping and spins, in microseconds, for ticks within a few of them of their time (a "
@@ -94,7 +100,8 @@ rex::graphics::CommandProcessor::SwapPostEffect ParseSwapPostEffect(
 // count with a timeout, so a display that stops signalling (asleep, unplugged) leaves the timer in charge.
 class DisplayVblank {
  public:
-  DisplayVblank() : thread_([this] { Run(); }) {}
+  // `measured`: the display is followed only once it is seen to keep a rate of its own (vblank_follows_fixed_display).
+  explicit DisplayVblank(bool measured) : measured_(measured), thread_([this] { Run(); }) {}
   ~DisplayVblank() {
     {
       std::scoped_lock lock(mutex_);
@@ -131,6 +138,23 @@ class DisplayVblank {
       divisor = 0;
     }
     std::scoped_lock lock(mutex_);
+    if (measured_) {
+      // Whether the display follows the game can change with the window: in front or not, its size, its monitor; and
+      // the first frames say little. Measured again then, and 20 s in: not later, as the timer meanwhile shows.
+      RECT client = {};
+      if (hwnd) GetClientRect(hwnd, &client);
+      const bool front = hwnd && GetForegroundWindow() == hwnd;
+      const auto age = std::chrono::steady_clock::now() - started_;
+      const int stage = age > std::chrono::seconds(20) ? 1 : 0;
+      if (front != front_ || client.right != width_ || client.bottom != height_ || stage != stage_ ||
+          monitor != monitor_ || hz != hz_) {
+        front_ = front;
+        width_ = client.right;
+        height_ = client.bottom;
+        stage_ = stage;
+        Measure();
+      }
+    }
     if (monitor != monitor_ || hz != hz_) {
       variable_ = false;
       intervals_filled_ = 0;
@@ -143,7 +167,9 @@ class DisplayVblank {
       std::array<int64_t, 64> sorted = intervals_;
       std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 2, sorted.end());
       const int64_t median = sorted[sorted.size() / 2];
-      if (median > period_.count() * 115 / 100) {
+      if (measured_) {
+        MeasureEnd(median, exact_hz_ > 0.0 ? exact_hz_ : double(hz));
+      } else if (median > period_.count() * 115 / 100) {
         variable_ = true;
         REXLOG_INFO("[vblank] the display's vertical blanks come every {:.2f} ms, not {:.2f}: a variable refresh rate",
                     median / 1e6, period_.count() / 1e6);
@@ -180,8 +206,8 @@ class DisplayVblank {
         for (const wchar_t* c = info.szDevice; *c; ++c) {
           device += char(*c);  // "\\.\DISPLAY1"
         }
-        REXLOG_INFO("[vblank] following the display's vertical blank: {} at {} Hz, one in {} for {:.0f} Hz", device,
-                    hz, following, guest_hz);
+        REXLOG_INFO("[vblank] {} the display's vertical blank: {} at {} Hz, one in {} for {:.0f} Hz",
+                    measured_ ? "V-Sync off: measuring" : "following", device, hz, following, guest_hz);
       } else if (variable_ && timer_hz != guest_hz) {
         REXLOG_INFO("[vblank] the timer at {:.2f} Hz: the display follows the game's frames up to its {:.3f} Hz, "
                     "and the frames come a little under that ({:.0f} chosen)",
@@ -201,7 +227,7 @@ class DisplayVblank {
     cv_.notify_all();
   }
 
-  uint32_t divisor() const { return divisor_; }
+  uint32_t divisor() const { return measured_ && fixed_seen_ < kFixedSeen ? 0 : divisor_; }
   std::chrono::nanoseconds period() const { return period_; }
   // The rate the timer keeps for this display: the guest's, or on a variable refresh rate display a little under
   // the most it shows (its exact refresh rate). At that rate or above, frames come faster than the panel can show
@@ -252,6 +278,47 @@ class DisplayVblank {
   }
 
  private:
+  // Measuring starts again (under mutex_).
+  void Measure() {
+    fixed_seen_ = 0;
+    measure_blanks_ = 0;
+    measure_from_ = {};
+    intervals_filled_ = 0;
+  }
+  // About once a second (under mutex_): the display's rate over two seconds or more. Followed after two such in a row at
+  // its own rate. One that follows the game's frames refreshes with them: their rate, kept a little under the display's
+  // (0.25 %, src/options.cpp of the games), or half of it or less.
+  void MeasureEnd(int64_t median, double display_hz) {
+    const bool slow = median > period_.count() * 115 / 100;
+    if (fixed_seen_ >= kFixedSeen) {
+      if (slow) {
+        REXLOG_INFO("[vblank] V-Sync off: the display's vertical blanks come every {:.2f} ms now: measured again",
+                    median / 1e6);
+        Measure();
+      }
+      return;
+    }
+    const double seconds = std::chrono::duration<double>(last_ - measure_from_).count();
+    if (measure_from_ == std::chrono::steady_clock::time_point{} || seconds < 2.0) {
+      return;
+    }
+    const double rate = double(measure_blanks_) / seconds;
+    if (slow || rate < display_hz * (1.0 - 0.00125)) {
+      if (!variable_logged_) {
+        variable_logged_ = true;
+        REXLOG_INFO("[vblank] V-Sync off: the display follows the game's frames ({:.3f} Hz of {:.3f}, {:.2f} ms apart): "
+                    "the timer",
+                    rate, display_hz, median / 1e6);
+      }
+      fixed_seen_ = 0;
+    } else if (++fixed_seen_ == kFixedSeen) {
+      REXLOG_INFO("[vblank] V-Sync off: the display keeps its own rate ({:.3f} Hz of {:.3f}): followed", rate,
+                  display_hz);
+    }
+    measure_from_ = last_;
+    measure_blanks_ = 0;
+  }
+
   // The display's refresh rate as the system keeps it (159.962 for a "160 Hz" monitor; EnumDisplaySettings rounds
   // it), 0 if unknown.
   static double ExactRefresh(const wchar_t* device) {
@@ -320,10 +387,17 @@ class DisplayVblank {
         intervals_next_ = (intervals_next_ + 1) % intervals_.size();
         intervals_filled_ = std::min(intervals_filled_ + 1, intervals_.size());
         // The blanks gone unreported since the last one count too.
-        count_ += period_.count() > 0 && now - last_ < std::chrono::seconds(1)
-                      ? std::max<int64_t>(1, ((now - last_) + period_ / 2) / period_)
-                      : 1;
+        const uint64_t blanks = period_.count() > 0 && now - last_ < std::chrono::seconds(1)
+                                    ? std::max<int64_t>(1, ((now - last_) + period_ / 2) / period_)
+                                    : 1;
+        count_ += blanks;
         last_ = now;
+        if (measure_from_ == std::chrono::steady_clock::time_point{}) {
+          measure_from_ = now;
+          measure_blanks_ = 0;
+        } else {
+          measure_blanks_ += blanks;
+        }
         cv_.notify_all();
       } else {
         cv_.wait_for(lock, std::chrono::milliseconds(1));
@@ -343,6 +417,18 @@ class DisplayVblank {
   uint64_t count_ = 0;
   uint64_t seen_ = 0;
   uint64_t reckoned_ = 0;
+  // vblank_follows_fixed_display: measured in windows from measure_from_; followed from kFixedSeen of them on.
+  static constexpr int kFixedSeen = 2;
+  const bool measured_;
+  int fixed_seen_ = 0;
+  uint64_t measure_blanks_ = 0;
+  std::chrono::steady_clock::time_point measure_from_{};
+  const std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
+  bool front_ = false;
+  bool variable_logged_ = false;
+  LONG width_ = 0;
+  LONG height_ = 0;
+  int stage_ = 0;
   std::chrono::steady_clock::time_point last_;
   // The intervals between the last vertical blanks counted (nanoseconds), and whether they showed a variable
   // refresh rate display.
@@ -462,6 +548,9 @@ X_STATUS GraphicsSystem::SetupGuestGpu(runtime::FunctionDispatcher* function_dis
         // vblank_follows_display: the display's vertical blanks while they fit the guest's rate; the timer below
         // otherwise, and for a second after the display gave none for half a second.
         std::optional<DisplayVblank> display;
+        bool display_measured = false;
+        const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        const bool wine = ntdll && GetProcAddress(ntdll, "wine_get_version") != nullptr;
         auto display_checked = std::chrono::steady_clock::time_point{};
         auto display_timer_until = std::chrono::steady_clock::time_point{};
         bool display_drain = true;
@@ -469,9 +558,13 @@ X_STATUS GraphicsSystem::SetupGuestGpu(runtime::FunctionDispatcher* function_dis
 #endif
         while (vsync_worker_running_) {
 #if REX_PLATFORM_WIN32
-          if (REXCVAR_GET(vsync) && REXCVAR_GET(vblank_follows_display)) {
-            if (!display) {
-              display.emplace();
+          const bool follow = REXCVAR_GET(vblank_follows_display);
+          if (REXCVAR_GET(vsync) && (follow || (REXCVAR_GET(vblank_follows_fixed_display) && !wine))) {
+            if (!display || display_measured != !follow) {
+              display.reset();
+              display.emplace(!follow);
+              display_measured = !follow;
+              display_checked = {};
             }
             const auto now = std::chrono::steady_clock::now();
             if (now - display_checked >= std::chrono::seconds(1)) {
